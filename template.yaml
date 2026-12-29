@@ -100,14 +100,6 @@ Resources:
     Properties:
       CodeUri: src/
       Handler: handler.handler
-    Metadata:
-      BuildMethod: esbuild
-      BuildProperties:
-        EntryPoints:
-          - handler.mjs
-        Format: cjs
-        Target: node22
-        Minify: false
       Environment:
         Variables:
           ITEMS_TABLE: !Ref ItemsTable
@@ -149,6 +141,15 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /v1/report
             Method: POST
+
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - handler.mjs
+        Format: cjs
+        Target: node22
+        Minify: false
 
   SenderEmailIdentity:
     Type: AWS::SES::EmailIdentity
