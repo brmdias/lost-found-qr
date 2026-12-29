@@ -6,7 +6,7 @@ Each sticker carries a QR code linking to `https://yourdomain.com/item/{ID}`. A 
 
 - **S3 + CloudFront (OAC)** — private static hosting with HTTPS. CloudFront also routes `/v1/*` to the API, so the page calls the API same-origin (no CORS issues in production).
 - **API Gateway HTTP API** — cheapest API tier.
-- **Lambda (Node.js 22.x, single handler, zero dependencies)** — uses the AWS SDK bundled in the runtime.
+- **Lambda (Node.js 22.x, single handler)** — the AWS SDK clients it needs (`dynamodb`, `sesv2`, `sns`) are bundled at build time by SAM's esbuild builder (see `src/package.json`), not relied on from the runtime.
 - **DynamoDB on-demand** — tables `items`, `reports`, and `rate_limits` (TTL-based rate limiting).
 - **SES** email to the owner (SNS SMS optional, per-item opt-in).
 

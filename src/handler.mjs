@@ -291,9 +291,14 @@ async function defaultDeps() {
   };
 }
 
-const handler = async (event, context) => {
-  const deps = await defaultDeps();
-  return createHandler(deps)(event, context);
+export const handler = async (event, context) => {
+  try {
+    const deps = await defaultDeps();
+    return await createHandler(deps)(event, context);
+  } catch (err) {
+    console.error('failed to initialize dependencies', err);
+    return json(500, { error: 'internal error' });
+  }
 };
 
 export default handler;
