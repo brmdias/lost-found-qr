@@ -34,6 +34,40 @@ Base path `/v1` (served both directly by API Gateway and through CloudFront).
   - `message`: 10–1000 chars. `finder_contact`: email or phone. `finder_name`: optional, ≤100 chars.
   - Rate limit: 5 reports/hour/IP via the `rate_limits` DynamoDB TTL table.
 
+## Data model
+
+Three on-demand DynamoDB tables, created by `template.yaml`.
+
+`items` (PK `item_id`) — sticker registry, seeded from CSV:
+
+| Attribute | Notes |
+|---|---|
+| `item_id` | QR code; 4–32 chars of `[A-Za-z0-9_-]` |
+| `owner_email` | Never exposed to finders |
+| `owner_phone` | Optional, never exposed to finders |
+| `notify_email` / `notify_sms` | Default true / false (SMS requires `owner_phone`) |
+| `item_label` | Optional |
+| `status` | `active` / `disabled` |
+| `created_at` | ISO 8601, set by the seeder |
+
+`reports` (PK `report_id`, GSI `item_id-index` on `item_id` + `created_at`) — one row per finder message: `item_id`, `finder_name`, `finder_contact`, `message`, `created_at`.
+
+`rate_limits` (PK `pk`, TTL `expires_at`) — per-IP report counters, max 5/hour.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#data-model) for access patterns and the full report submission flow.
+
+## Item CSV format
+
+`items.example.csv` shows the format. Columns: `item_id`, `item_label`, `owner_email`, `owner_phone`, `notify_email`, `notify_sms`. `owner_email` can be omitted per row when `--owner-email` is passed; `status` and `created_at` are set by the seeder.
+
+## Finder page routes
+
+- `/item/{id}` — loads the item and shows the report form (or the generic not-registered page on 404).
+- `/` — landing placeholder.
+- Anything else — generic not-found view.
+
+Client-side validation mirrors the API rules (contact format, message 10–1000 chars).
+
 ## Deploy
 
 ```bash
@@ -90,6 +124,7 @@ Per-item flags live in the `items` table: `notify_email` (default true), `notify
 - The S3 bucket is private; only CloudFront (OAC, source-ARN-conditioned bucket policy) can read it.
 - Finder input is sanitized (control characters stripped, length-capped) before storage and email.
 - API access logs are kept for 30 days.
+- See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#data-boundaries-and-privacy) for the full data-boundary rules.
 
 ## Acceptance checklist
 

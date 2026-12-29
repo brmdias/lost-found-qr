@@ -41,6 +41,72 @@ S3 is **private** — the only way in is via CloudFront, enforced by a bucket po
 
 - **SNS** — optional SMS heads-up ("Someone found your item …"), sent only for items with `notify_sms` enabled and an `owner_phone` on file.
 
+## Data model
+
+Three on-demand DynamoDB tables, all created by `template.yaml`.
+
+**`items`** — sticker registry (PK `item_id`). Written by `scripts/seed-items.mjs`; read by the Lambda on every scan and report.
+
+| Attribute | Notes |
+|---|---|
+| `item_id` | PK. Code printed in the QR URL; 4–32 chars of `[A-Za-z0-9_-]`. |
+| `owner_email` | Never exposed to finders. |
+| `owner_phone` | Optional; never exposed to finders. |
+| `notify_email` | Default `true`. |
+| `notify_sms` | Default `false`; requires `owner_phone`. |
+| `item_label` | Optional, e.g. "Blue water bottle". |
+| `status` | `active` or `disabled`. Disabled IDs get the generic 404. |
+| `created_at` | ISO 8601, set by the seeder. |
+
+Access pattern: consistent `GetItem` by `item_id`.
+
+**`reports`** — finder submissions (PK `report_id`, GSI `item_id-index` on `item_id` + `created_at`).
+
+| Attribute | Notes |
+|---|---|
+| `report_id` | UUID, assigned by the Lambda. |
+| `item_id` | Links to `items`. |
+| `finder_name` | Optional. |
+| `finder_contact` | Email or phone chosen by the finder. |
+| `message` | 10–1000 chars. |
+| `created_at` | ISO 8601. |
+
+Access patterns: `PutItem` per report; `Query` on the GSI is reserved for a future owner dashboard (no API route yet).
+
+**`rate_limits`** — abuse protection (PK `pk`, TTL `expires_at`).
+
+| Attribute | Notes |
+|---|---|
+| `pk` | `{sourceIp}#{hourWindow}` — one counter per IP per fixed hour. |
+| `count` | Reports in the current window; max 5. |
+| `expires_at` | TTL, set to now + 2 h so rows clean themselves up. |
+
+Because the window is fixed, up to 10 reports can arrive at a window boundary (5 to finish one hour, 5 to start the next).
+
+## Report submission flow
+
+`POST /v1/report` runs these steps in order:
+
+1. Parse the JSON body — malformed body → `400`.
+2. Validate and sanitize: `item_id` format, `finder_contact` required (email or phone), `message` 10–1000 chars, `finder_name` ≤ 100 chars — any failure → `400`.
+3. Rate limit by source IP (see `rate_limits` above) — 6th report in the hour → `429`.
+4. Load the item — unknown or `status != active` → generic `404`, identical for both.
+5. Write the report to `reports`.
+6. Notify the owner: SES email when enabled and `notify_email` is true; SNS SMS when `notify_sms` is true and `owner_phone` exists. Notification failures are logged, never returned to the finder.
+7. Return `200 {"ok":true}`.
+
+## Data boundaries and privacy
+
+- Finder-visible responses contain only `item_id`, `item_label`, `status`. `owner_email`/`owner_phone` exist only in DynamoDB and in the message to the owner.
+- Unknown and disabled IDs return the same generic 404 — no oracle for registered IDs.
+- Finder input is stripped of control characters and length-capped before storage and email.
+- S3 is readable only via CloudFront's OAC-signed requests (source-ARN bucket policy); the Lambda is reachable only through API Gateway.
+- Lambda IAM is scoped to the three table ARNs and the SES identity; `sns:Publish` stays on `*` because direct-to-phone SMS has no topic ARN to scope to.
+
+## Owner flow (v1)
+
+The owner's only touchpoint in v1 is the SES email, which includes the finder's contact so the owner can reply directly. Reports are not readable through any API route yet — the `reports` GSI is reserved for a future dashboard. Disabling a sticker means setting `status = disabled` on its `items` row (currently a manual DynamoDB write).
+
 ## Supporting tooling
 
 - `frontend/index.html` — the mobile-first finder page; plain HTML/CSS/JS, no build step. Reads the item ID from the URL and calls the API same-origin.
