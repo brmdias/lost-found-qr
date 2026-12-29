@@ -402,10 +402,10 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: !Sub '${AWS::StackName}-high-latency'
-      AlarmDescription: 'Lambda p95 latency is high'
+      AlarmDescription: 'Lambda maximum latency is high'
       MetricName: Duration
       Namespace: AWS/Lambda
-      Statistic: p95
+      Statistic: Maximum
       Period: 300
       EvaluationPeriods: 1
       Threshold: 5000
