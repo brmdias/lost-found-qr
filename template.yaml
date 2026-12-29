@@ -97,12 +97,6 @@ Resources:
     Properties:
       RetentionInDays: 30
 
-  LambdaLogGroup:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      LogGroupName: !Sub '/aws/lambda/${ApiFunction}'
-      RetentionInDays: 30
-
   ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
