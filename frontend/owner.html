@@ -182,19 +182,87 @@
   }
   .checkbox-row { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
   .checkbox-row input[type="checkbox"] { width: auto; min-height: auto; }
+
+  /* Modal / pop-up */
+  .modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    padding: 16px;
+  }
+  .modal {
+    background: var(--surface);
+    border-radius: 12px;
+    padding: 24px;
+    max-width: 520px;
+    width: 100%;
+    max-height: 90vh;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+  }
+  .modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+  .modal-header h2 { margin: 0; }
+  .modal-close {
+    background: none;
+    border: none;
+    font-size: 1.5rem;
+    cursor: pointer;
+    color: var(--muted);
+    padding: 4px 8px;
+    min-height: auto;
+  }
+  .modal-close:hover { color: var(--text); }
+  .modal-actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 20px;
+  }
+  .modal-actions button { flex: 1; }
 </style>
 </head>
 <body>
 <main>
   <section class="card">
-    <h1>Owner Dashboard</h1>
-    <p class="muted">Manage your lost & found items and view reports from finders.</p>
+    <div class="row">
+      <div>
+        <h1>Owner Dashboard</h1>
+        <p class="muted">Manage your lost & found items and view reports from finders.</p>
+      </div>
+      <div class="auto">
+        <button id="open-create-modal">+ New item</button>
+      </div>
+    </div>
     <p id="global-error" class="error" role="alert" hidden></p>
     <p id="global-success" class="success" hidden></p>
   </section>
 
   <section class="card">
-    <h2>Register new item</h2>
+    <h2>Your items</h2>
+    <div id="items-list">
+      <p class="muted">Loading items&hellip;</p>
+    </div>
+  </section>
+</main>
+
+<!-- Create item modal -->
+<div id="create-modal" class="modal-overlay" hidden>
+  <div class="modal" role="dialog" aria-labelledby="modal-title">
+    <div class="modal-header">
+      <h2 id="modal-title">Register new item</h2>
+      <button class="modal-close" id="close-modal" aria-label="Close">&times;</button>
+    </div>
     <form id="create-form" novalidate>
       <div class="form-grid">
         <div>
@@ -223,18 +291,14 @@
         <input id="new-notify_sms" name="notify_sms" type="checkbox">
         <label for="new-notify_sms" style="margin:0">SMS notifications</label>
       </div>
-      <button type="submit" id="create-btn">Register item</button>
       <p id="create-error" class="error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" id="cancel-create">Cancel</button>
+        <button type="submit" id="create-btn">Register item</button>
+      </div>
     </form>
-  </section>
-
-  <section class="card">
-    <h2>Your items</h2>
-    <div id="items-list">
-      <p class="muted">Loading items&hellip;</p>
-    </div>
-  </section>
-</main>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -296,11 +360,10 @@
   function renderItems(items) {
     var list = document.getElementById('items-list');
     if (items.length === 0) {
-      list.innerHTML = '<p class="muted">No items registered yet. Use the form above to add your first item.</p>';
+      list.innerHTML = '<p class="muted">No items registered yet. Click "+ New item" to add your first item.</p>';
       return;
     }
     var html = items.map(function (item) {
-      var reportsSection = '';
       return (
         '<div class="item-card" data-item-id="' + escapeHtml(item.item_id) + '">' +
           '<div class="item-header">' +
@@ -390,7 +453,6 @@
     apiCall('PATCH', '/v1/owner/reports/' + encodeURIComponent(reportId), { status: status })
       .then(function () {
         showGlobalSuccess('Report marked as ' + status);
-        // Reload the reports list for this item
         var card = document.querySelector('.report-card[data-report-id="' + reportId + '"]');
         var itemCard = card ? card.closest('.item-card') : null;
         if (itemCard) loadReports(itemCard.dataset.itemId);
@@ -408,7 +470,29 @@
       .catch(function (err) { showGlobalError(err.message); });
   }
 
-  // Event delegation
+  // Modal controls
+  function openModal() {
+    document.getElementById('create-modal').hidden = false;
+    document.getElementById('new-item_id').focus();
+  }
+  function closeModal() {
+    document.getElementById('create-modal').hidden = true;
+    document.getElementById('create-form').reset();
+    document.getElementById('new-notify_email').checked = true;
+    document.getElementById('create-error').hidden = true;
+  }
+
+  document.getElementById('open-create-modal').addEventListener('click', openModal);
+  document.getElementById('close-modal').addEventListener('click', closeModal);
+  document.getElementById('cancel-create').addEventListener('click', closeModal);
+  document.getElementById('create-modal').addEventListener('click', function (ev) {
+    if (ev.target === this) closeModal();
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && !document.getElementById('create-modal').hidden) closeModal();
+  });
+
+  // Event delegation for item/report actions
   document.addEventListener('click', function (ev) {
     var btn = ev.target.closest('button[data-action]');
     if (!btn) return;
@@ -474,8 +558,7 @@
     })
       .then(function () {
         showGlobalSuccess('Item ' + itemId + ' registered');
-        document.getElementById('create-form').reset();
-        document.getElementById('new-notify_email').checked = true;
+        closeModal();
         loadItems();
       })
       .catch(function (err) {
