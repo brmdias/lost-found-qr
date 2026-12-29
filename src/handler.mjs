@@ -1,3 +1,12 @@
+function log(level, msg, context = {}) {
+  console.log(JSON.stringify({
+    level,
+    msg,
+    timestamp: new Date().toISOString(),
+    ...context,
+  }));
+}
+
 const ITEM_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_RE = /^\+?[0-9][0-9\s().-]{6,19}$/;
@@ -112,7 +121,7 @@ async function notifyOwner(deps, item, report) {
     try {
       await deps.sendEmail(buildEmail(item, report));
     } catch (err) {
-      console.error('SES email failed', err);
+      log('error', 'SES email failed', { error: err.message, item_id: item.item_id });
     }
   }
 
@@ -123,7 +132,7 @@ async function notifyOwner(deps, item, report) {
         message: `Someone found your item ${report.item_id}. Check your email.`,
       });
     } catch (err) {
-      console.error('SNS SMS failed', err);
+      log('error', 'SNS SMS failed', { error: err.message, item_id: item.item_id });
     }
   }
 }
@@ -172,10 +181,12 @@ async function handleReport(deps, body, ip) {
     created_at: new Date(deps.now()).toISOString(),
   };
   await deps.putItem('reports', report, null);
+  log('info', 'report created', { report_id: report.report_id, item_id: fields.item_id });
 
   // Transition item from active -> reported on first report
   if (item.status === 'active') {
     await deps.updateItem('items', { item_id: fields.item_id }, { status: 'reported' });
+    log('info', 'item status transitioned', { item_id: fields.item_id, from: 'active', to: 'reported' });
   }
 
   await notifyOwner(deps, item, report);
@@ -257,6 +268,7 @@ async function handleOwnerCreateItem(deps, body) {
     created_at: new Date(deps.now()).toISOString(),
   };
   await deps.putItem('items', item, 'attribute_not_exists(item_id)');
+  log('info', 'item created', { item_id: item.item_id });
 
   return json(201, {
     item_id: item.item_id,
@@ -341,6 +353,7 @@ async function handleOwnerUpdateItem(deps, itemId, body) {
   }
 
   await deps.updateItem('items', { item_id: itemId }, updates);
+  log('info', 'item updated', { item_id: itemId, updates: Object.keys(updates) });
 
   return json(200, { ok: true });
 }
@@ -354,6 +367,7 @@ async function handleOwnerDeleteItem(deps, itemId) {
     return json(404, { error: 'item not found' });
   }
   await deps.updateItem('items', { item_id: itemId }, { status: 'disabled' });
+  log('info', 'item deactivated', { item_id: itemId });
   return json(200, { ok: true });
 }
 
@@ -409,6 +423,7 @@ async function handleOwnerUpdateReport(deps, reportId, body) {
   }
 
   await deps.updateItem('reports', { report_id: reportId }, updates);
+  log('info', 'report updated', { report_id: reportId, updates: Object.keys(updates) });
   return json(200, { ok: true });
 }
 
@@ -474,7 +489,7 @@ export function createHandler(deps) {
 
       return json(404, { error: 'not found' });
     } catch (err) {
-      console.error('unhandled error', err);
+      log('error', 'unhandled error', { error: err.message, path, method });
       return json(500, { error: 'internal error' });
     }
   };
@@ -625,7 +640,7 @@ export const handler = async (event, context) => {
     const deps = await defaultDeps();
     return await createHandler(deps)(event, context);
   } catch (err) {
-    console.error('failed to initialize dependencies', err);
+    log('error', 'failed to initialize dependencies', { error: err.message });
     return json(500, { error: 'internal error' });
   }
 };
