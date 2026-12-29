@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >
   Lost & Found QR stickers. Static finder page on S3+CloudFront,
-  HTTP API + single Lambda, DynamoDB on-demand, SES/SNS notifications.
+  HTTP API + single Lambda (esbuild-bundled AWS SDK), DynamoDB on-demand, SES/SNS notifications.
 
 Parameters:
   SenderEmail:
@@ -141,6 +141,15 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /v1/report
             Method: POST
+
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - handler.mjs
+        Format: cjs
+        Target: node22
+        Minify: false
 
   SenderEmailIdentity:
     Type: AWS::SES::EmailIdentity
