@@ -9,6 +9,13 @@ const MAX_NAME_LENGTH = 100;
 const MIN_MESSAGE_LENGTH = 10;
 const MAX_MESSAGE_LENGTH = 1000;
 
+const ITEM_STATUSES = ['active', 'reported', 'returned', 'closed', 'disabled'];
+const REPORT_STATUSES = ['new', 'contacted', 'resolved'];
+const DEFAULT_OWNER_ID = 'default';
+
+// Items in these statuses can receive new reports
+const ACCEPTING_REPORTS_STATUSES = ['active', 'reported'];
+
 function json(statusCode, body) {
   return {
     statusCode,
@@ -126,13 +133,13 @@ async function handleGetItem(deps, itemId) {
     return json(404, { error: 'item not registered' });
   }
   const item = await deps.getItem('items', { item_id: itemId });
-  if (!item || item.status !== 'active') {
+  if (!item || !ACCEPTING_REPORTS_STATUSES.includes(item.status)) {
     return json(404, { error: 'item not registered' });
   }
   return json(200, {
     item_id: item.item_id,
     item_label: typeof item.item_label === 'string' ? item.item_label : '',
-    status: 'active',
+    status: item.status,
   });
 }
 
@@ -151,7 +158,7 @@ async function handleReport(deps, body, ip) {
   }
 
   const item = await deps.getItem('items', { item_id: fields.item_id });
-  if (!item || item.status !== 'active') {
+  if (!item || !ACCEPTING_REPORTS_STATUSES.includes(item.status)) {
     return json(404, { error: 'item not registered' });
   }
 
@@ -161,9 +168,16 @@ async function handleReport(deps, body, ip) {
     finder_name: fields.finder_name,
     finder_contact: fields.finder_contact,
     message: fields.message,
+    status: 'new',
     created_at: new Date(deps.now()).toISOString(),
   };
   await deps.putItem('reports', report, null);
+
+  // Transition item from active -> reported on first report
+  if (item.status === 'active') {
+    await deps.updateItem('items', { item_id: fields.item_id }, { status: 'reported' });
+  }
+
   await notifyOwner(deps, item, report);
 
   return json(200, { ok: true });
@@ -263,6 +277,30 @@ async function defaultDeps() {
         }
         throw err;
       }
+    },
+    async updateItem(table, key, updates) {
+      const setExpressions = [];
+      const expressionAttributeNames = {};
+      const expressionAttributeValues = {};
+      let counter = 0;
+      for (const [k, v] of Object.entries(updates)) {
+        const nameKey = `#n${counter}`;
+        const valueKey = `:v${counter}`;
+        setExpressions.push(`${nameKey} = ${valueKey}`);
+        expressionAttributeNames[nameKey] = k;
+        expressionAttributeValues[valueKey] = attr(v);
+        counter++;
+      }
+      const res = await ddb.send(
+        new UpdateItemCommand({
+          TableName: tableNames[table],
+          Key: marshalItem(key),
+          UpdateExpression: `SET ${setExpressions.join(', ')}`,
+          ExpressionAttributeNames: expressionAttributeNames,
+          ExpressionAttributeValues: expressionAttributeValues,
+        })
+      );
+      return res;
     },
     async increment(table, key, countAttr, expiresAt) {
       const res = await ddb.send(

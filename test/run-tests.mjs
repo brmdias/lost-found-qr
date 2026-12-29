@@ -22,6 +22,13 @@ function makeDeps() {
       tables[table].set(item.item_id ?? item.pk, item);
       return true;
     },
+    async updateItem(table, key, updates) {
+      const existing = tables[table].get(key.item_id ?? key.pk);
+      if (!existing) return null;
+      const updated = { ...existing, ...updates };
+      tables[table].set(key.item_id ?? key.pk, updated);
+      return updated;
+    },
     async increment(table, key, countAttr, expiresAt) {
       const existing = tables[table].get(key.pk) ?? { pk: key.pk, count: 0 };
       existing[countAttr] = (existing[countAttr] ?? 0) + 1;
@@ -240,6 +247,103 @@ test('SES failure does not fail the report', async () => {
     reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'long enough message here' })
   );
   assert.equal(res.statusCode, 200);
+});
+
+test('report stores status new and transitions item active -> reported', async () => {
+  const { deps, tables } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    item_label: 'Blue water bottle',
+    owner_email: 'owner@example.com',
+    notify_email: false,
+    status: 'active',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(
+    reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'Found it at the station.' })
+  );
+  assert.equal(res.statusCode, 200);
+
+  const report = [...tables.reports.values()][0];
+  assert.equal(report.status, 'new');
+
+  const item = tables.items.get('ABC123');
+  assert.equal(item.status, 'reported');
+});
+
+test('reported item continues to accept reports', async () => {
+  const { deps, tables } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+    notify_email: false,
+    status: 'reported',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(
+    reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'Another finder here.' })
+  );
+  assert.equal(res.statusCode, 200);
+  assert.equal(tables.reports.size, 1);
+  // Status should remain reported (no transition needed)
+  assert.equal(tables.items.get('ABC123').status, 'reported');
+});
+
+test('returned item rejects new reports', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+    notify_email: false,
+    status: 'returned',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(
+    reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'Found it at the station.' })
+  );
+  assert.equal(res.statusCode, 404);
+});
+
+test('closed item rejects new reports', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+    notify_email: false,
+    status: 'closed',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(
+    reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'Found it at the station.' })
+  );
+  assert.equal(res.statusCode, 404);
+});
+
+test('GET reported item returns status reported', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    item_label: 'Blue water bottle',
+    owner_email: 'owner@example.com',
+    status: 'reported',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(getEvent('ABC123'));
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.status, 'reported');
+});
+
+test('GET returned item returns generic 404', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+    status: 'returned',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(getEvent('ABC123'));
+  assert.equal(res.statusCode, 404);
 });
 
 test('unknown route returns 404 JSON', async () => {
