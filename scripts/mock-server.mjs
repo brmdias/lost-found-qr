@@ -19,6 +19,24 @@ const reports = {
   'r2': { report_id: 'r2', item_id: 'XYZ789', finder_contact: 'carlos@example.com', message: 'Found your charger at the station.', status: 'contacted', created_at: new Date().toISOString() },
 };
 
+// In-memory rate limiting: 5 reports/hour/IP
+const RATE_WINDOW_MS = 3600 * 1000;
+const MAX_REPORTS_PER_HOUR = 5;
+const rateLimits = new Map(); // ip -> { count, windowStart }
+
+function checkRateLimit(ip) {
+  const now = Date.now();
+  const windowIndex = Math.floor(now / RATE_WINDOW_MS);
+  const key = `${ip}#${windowIndex}`;
+  const existing = rateLimits.get(key);
+  if (!existing) {
+    rateLimits.set(key, { count: 1, expires: now + 2 * RATE_WINDOW_MS });
+    return true;
+  }
+  existing.count++;
+  return existing.count <= MAX_REPORTS_PER_HOUR;
+}
+
 function sendJson(res, status, body) {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -67,6 +85,12 @@ const server = http.createServer(async (req, res) => {
       }
       const item = items[String(body.item_id || '')];
       if (!item || !['active', 'reported'].includes(item.status)) return sendJson(res, 404, { error: 'item not registered' });
+
+      // Rate limit: 5 reports/hour/IP
+      const clientIp = req.socket.remoteAddress || 'unknown';
+      if (!checkRateLimit(clientIp)) {
+        return sendJson(res, 429, { error: 'too many reports from this address, try again later' });
+      }
 
       // Transition active -> reported
       if (item.status === 'active') item.status = 'reported';
