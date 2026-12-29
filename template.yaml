@@ -84,6 +84,8 @@ Resources:
         AllowMethods:
           - GET
           - POST
+          - PATCH
+          - DELETE
           - OPTIONS
         MaxAge: 600
       AccessLogSettings:
@@ -120,8 +122,13 @@ Resources:
                 - !GetAtt ReportsTable.Arn
                 - !GetAtt RateLimitTable.Arn
             - Effect: Allow
+              Action: dynamodb:Scan
+              Resource: !GetAtt ItemsTable.Arn
+            - Effect: Allow
               Action: dynamodb:Query
-              Resource: !Sub '${ReportsTable.Arn}/index/item_id-index'
+              Resource:
+                - !Sub '${ReportsTable.Arn}/index/item_id-index'
+                - !GetAtt ItemsTable.Arn
             - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}'
@@ -141,6 +148,48 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /v1/report
             Method: POST
+        OwnerListItems:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items
+            Method: GET
+        OwnerCreateItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items
+            Method: POST
+        OwnerGetItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items/{item_id}
+            Method: GET
+        OwnerUpdateItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items/{item_id}
+            Method: PATCH
+        OwnerDeleteItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items/{item_id}
+            Method: DELETE
+        OwnerListReports:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items/{item_id}/reports
+            Method: GET
+        OwnerUpdateReport:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/reports/{report_id}
+            Method: PATCH
 
     Metadata:
       BuildMethod: esbuild

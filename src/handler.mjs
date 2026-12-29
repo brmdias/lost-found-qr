@@ -183,6 +183,235 @@ async function handleReport(deps, body, ip) {
   return json(200, { ok: true });
 }
 
+function validateItemInput(body) {
+  const item_label = sanitizeText(body.item_label ?? '', 200);
+  const owner_email = sanitizeText(body.owner_email ?? '', 254);
+  const owner_phone = sanitizeText(body.owner_phone ?? '', 20);
+  const notify_email = body.notify_email !== false;
+  const notify_sms = body.notify_sms === true;
+
+  if (owner_email && !EMAIL_RE.test(owner_email)) {
+    return { error: 'owner_email must be a valid email address' };
+  }
+  if (owner_phone && !PHONE_RE.test(owner_phone)) {
+    return { error: 'owner_phone must be a valid phone number' };
+  }
+  if (notify_sms && !owner_phone) {
+    return { error: 'owner_phone is required when notify_sms is enabled' };
+  }
+
+  return { item_label, owner_email, owner_phone, notify_email, notify_sms };
+}
+
+async function handleOwnerListItems(deps) {
+  // Single-user: list all items. In 0.3, filter by owner_id from auth context.
+  const items = await deps.query('items', null, {
+    expression: 'item_id <> :empty',
+    names: {},
+    values: { ':empty': { S: '\u0000' } },
+  }).catch(() => []);
+  // Fallback: scan if query doesn't work without index
+  const allItems = items.length > 0 ? items : await deps.scan('items');
+  return json(200, {
+    items: allItems.map((item) => ({
+      item_id: item.item_id,
+      item_label: item.item_label || '',
+      status: item.status || 'active',
+      owner_email: item.owner_email || '',
+      owner_phone: item.owner_phone || '',
+      notify_email: item.notify_email !== false,
+      notify_sms: item.notify_sms === true,
+      created_at: item.created_at || '',
+    })),
+  });
+}
+
+async function handleOwnerCreateItem(deps, body) {
+  if (!body) {
+    return json(400, { error: 'invalid JSON body' });
+  }
+  const fields = validateItemInput(body);
+  if (fields.error) {
+    return json(400, { error: fields.error });
+  }
+
+  const item_id = sanitizeText(body.item_id ?? '', 32);
+  if (!ITEM_ID_RE.test(item_id)) {
+    return json(400, { error: 'item_id must be 4-32 alphanumeric characters, hyphens, or underscores' });
+  }
+
+  const existing = await deps.getItem('items', { item_id });
+  if (existing) {
+    return json(409, { error: 'item_id already exists' });
+  }
+
+  const item = {
+    item_id,
+    owner_id: DEFAULT_OWNER_ID,
+    item_label: fields.item_label,
+    owner_email: fields.owner_email,
+    ...(fields.owner_phone ? { owner_phone: fields.owner_phone } : {}),
+    notify_email: fields.notify_email,
+    notify_sms: fields.notify_sms,
+    status: 'active',
+    created_at: new Date(deps.now()).toISOString(),
+  };
+  await deps.putItem('items', item, 'attribute_not_exists(item_id)');
+
+  return json(201, {
+    item_id: item.item_id,
+    item_label: item.item_label,
+    status: item.status,
+  });
+}
+
+async function handleOwnerGetItem(deps, itemId) {
+  if (!ITEM_ID_RE.test(itemId)) {
+    return json(404, { error: 'item not found' });
+  }
+  const item = await deps.getItem('items', { item_id: itemId });
+  if (!item) {
+    return json(404, { error: 'item not found' });
+  }
+  return json(200, {
+    item_id: item.item_id,
+    item_label: item.item_label || '',
+    status: item.status || 'active',
+    owner_email: item.owner_email || '',
+    owner_phone: item.owner_phone || '',
+    notify_email: item.notify_email !== false,
+    notify_sms: item.notify_sms === true,
+    created_at: item.created_at || '',
+  });
+}
+
+async function handleOwnerUpdateItem(deps, itemId, body) {
+  if (!ITEM_ID_RE.test(itemId)) {
+    return json(404, { error: 'item not found' });
+  }
+  if (!body) {
+    return json(400, { error: 'invalid JSON body' });
+  }
+
+  const item = await deps.getItem('items', { item_id: itemId });
+  if (!item) {
+    return json(404, { error: 'item not found' });
+  }
+
+  const updates = {};
+  if (body.item_label !== undefined) {
+    updates.item_label = sanitizeText(body.item_label, 200);
+  }
+  if (body.owner_email !== undefined) {
+    const email = sanitizeText(body.owner_email, 254);
+    if (email && !EMAIL_RE.test(email)) {
+      return json(400, { error: 'owner_email must be a valid email address' });
+    }
+    updates.owner_email = email;
+  }
+  if (body.owner_phone !== undefined) {
+    const phone = sanitizeText(body.owner_phone, 20);
+    if (phone && !PHONE_RE.test(phone)) {
+      return json(400, { error: 'owner_phone must be a valid phone number' });
+    }
+    updates.owner_phone = phone;
+  }
+  if (body.notify_email !== undefined) {
+    updates.notify_email = body.notify_email === true;
+  }
+  if (body.notify_sms !== undefined) {
+    updates.notify_sms = body.notify_sms === true;
+  }
+  if (body.status !== undefined) {
+    if (!ITEM_STATUSES.includes(body.status)) {
+      return json(400, { error: `status must be one of: ${ITEM_STATUSES.join(', ')}` });
+    }
+    updates.status = body.status;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return json(400, { error: 'no valid fields to update' });
+  }
+
+  // Validate notify_sms requires owner_phone
+  const newPhone = updates.owner_phone !== undefined ? updates.owner_phone : item.owner_phone;
+  const newNotifySms = updates.notify_sms !== undefined ? updates.notify_sms : item.notify_sms;
+  if (newNotifySms && !newPhone) {
+    return json(400, { error: 'owner_phone is required when notify_sms is enabled' });
+  }
+
+  await deps.updateItem('items', { item_id: itemId }, updates);
+
+  return json(200, { ok: true });
+}
+
+async function handleOwnerDeleteItem(deps, itemId) {
+  if (!ITEM_ID_RE.test(itemId)) {
+    return json(404, { error: 'item not found' });
+  }
+  const item = await deps.getItem('items', { item_id: itemId });
+  if (!item) {
+    return json(404, { error: 'item not found' });
+  }
+  await deps.updateItem('items', { item_id: itemId }, { status: 'disabled' });
+  return json(200, { ok: true });
+}
+
+async function handleOwnerListReports(deps, itemId) {
+  if (!ITEM_ID_RE.test(itemId)) {
+    return json(404, { error: 'item not found' });
+  }
+  const item = await deps.getItem('items', { item_id: itemId });
+  if (!item) {
+    return json(404, { error: 'item not found' });
+  }
+
+  const reports = await deps.query('reports', 'item_id-index', {
+    expression: 'item_id = :item_id',
+    names: {},
+    values: { ':item_id': { S: itemId } },
+  }, false); // newest first
+
+  return json(200, {
+    item_id: itemId,
+    reports: reports.map((r) => ({
+      report_id: r.report_id,
+      finder_name: r.finder_name || '',
+      finder_contact: r.finder_contact,
+      message: r.message,
+      status: r.status || 'new',
+      created_at: r.created_at,
+    })),
+  });
+}
+
+async function handleOwnerUpdateReport(deps, reportId, body) {
+  if (!body) {
+    return json(400, { error: 'invalid JSON body' });
+  }
+  if (body.status !== undefined) {
+    if (!REPORT_STATUSES.includes(body.status)) {
+      return json(400, { error: `status must be one of: ${REPORT_STATUSES.join(', ')}` });
+    }
+  }
+
+  const report = await deps.getItem('reports', { report_id: reportId });
+  if (!report) {
+    return json(404, { error: 'report not found' });
+  }
+
+  const updates = {};
+  if (body.status !== undefined) {
+    updates.status = body.status;
+  }
+  if (Object.keys(updates).length === 0) {
+    return json(400, { error: 'no valid fields to update' });
+  }
+
+  await deps.updateItem('reports', { report_id: reportId }, updates);
+  return json(200, { ok: true });
+}
+
 export function createHandler(deps) {
   return async function handler(event) {
     try {
@@ -198,11 +427,49 @@ export function createHandler(deps) {
         if (match) {
           return await handleGetItem(deps, decodeURIComponent(match[1]));
         }
+        // Owner routes
+        if (/^\/v1\/owner\/items\/?$/.test(path)) {
+          return await handleOwnerListItems(deps);
+        }
+        const ownerItemMatch = path.match(/^\/v1\/owner\/items\/([^/]+)\/?$/);
+        if (ownerItemMatch) {
+          return await handleOwnerGetItem(deps, decodeURIComponent(ownerItemMatch[1]));
+        }
+        const ownerReportsMatch = path.match(/^\/v1\/owner\/items\/([^/]+)\/reports\/?$/);
+        if (ownerReportsMatch) {
+          return await handleOwnerListReports(deps, decodeURIComponent(ownerReportsMatch[1]));
+        }
       }
 
-      if (method === 'POST' && /^\/v1\/report\/?$/.test(path)) {
-        const body = parseBody(event);
-        return await handleReport(deps, body, sourceIp(event));
+      if (method === 'POST') {
+        if (/^\/v1\/report\/?$/.test(path)) {
+          const body = parseBody(event);
+          return await handleReport(deps, body, sourceIp(event));
+        }
+        if (/^\/v1\/owner\/items\/?$/.test(path)) {
+          const body = parseBody(event);
+          return await handleOwnerCreateItem(deps, body);
+        }
+      }
+
+      if (method === 'PATCH') {
+        const ownerItemMatch = path.match(/^\/v1\/owner\/items\/([^/]+)\/?$/);
+        if (ownerItemMatch) {
+          const body = parseBody(event);
+          return await handleOwnerUpdateItem(deps, decodeURIComponent(ownerItemMatch[1]), body);
+        }
+        const ownerReportMatch = path.match(/^\/v1\/owner\/reports\/([^/]+)\/?$/);
+        if (ownerReportMatch) {
+          const body = parseBody(event);
+          return await handleOwnerUpdateReport(deps, decodeURIComponent(ownerReportMatch[1]), body);
+        }
+      }
+
+      if (method === 'DELETE') {
+        const ownerItemMatch = path.match(/^\/v1\/owner\/items\/([^/]+)\/?$/);
+        if (ownerItemMatch) {
+          return await handleOwnerDeleteItem(deps, decodeURIComponent(ownerItemMatch[1]));
+        }
       }
 
       return json(404, { error: 'not found' });
@@ -214,7 +481,7 @@ export function createHandler(deps) {
 }
 
 async function defaultDeps() {
-  const { DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand, ConditionalCheckFailedException } =
+  const { DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand, QueryCommand, ConditionalCheckFailedException } =
     await import('@aws-sdk/client-dynamodb');
   const { SESv2Client, SendEmailCommand } = await import('@aws-sdk/client-sesv2');
   const { SNSClient, PublishCommand } = await import('@aws-sdk/client-sns');
@@ -260,6 +527,24 @@ async function defaultDeps() {
         new GetItemCommand({ TableName: tableNames[table], Key: marshalItem(key), ConsistentRead: true })
       );
       return res.Item ? unmarshalItem(res.Item) : null;
+    },
+    async query(table, indexName, keyCondition, scanIndexForward = true) {
+      const res = await ddb.send(
+        new QueryCommand({
+          TableName: tableNames[table],
+          ...(indexName ? { IndexName: indexName } : {}),
+          KeyConditionExpression: keyCondition.expression,
+          ExpressionAttributeNames: keyCondition.names,
+          ExpressionAttributeValues: keyCondition.values,
+          ScanIndexForward: scanIndexForward,
+        })
+      );
+      return (res.Items || []).map(unmarshalItem);
+    },
+    async scan(table) {
+      const { ScanCommand } = await import('@aws-sdk/client-dynamodb');
+      const res = await ddb.send(new ScanCommand({ TableName: tableNames[table] }));
+      return (res.Items || []).map(unmarshalItem);
     },
     async putItem(table, item, condition) {
       try {
