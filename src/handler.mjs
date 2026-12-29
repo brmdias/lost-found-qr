@@ -231,6 +231,12 @@ async function defaultDeps() {
     reports: process.env.REPORTS_TABLE,
     rate: process.env.RATE_LIMIT_TABLE,
   };
+  const missing = Object.entries(tableNames)
+    .filter(([, value]) => !value)
+    .map(([key]) => `tableNames.${key} (env var unset)`);
+  if (missing.length > 0) {
+    throw new Error(`configuration error, missing: ${missing.join(', ')}`);
+  }
 
   return {
     now: () => Date.now(),
