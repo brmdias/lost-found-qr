@@ -216,13 +216,7 @@ function validateItemInput(body) {
 
 async function handleOwnerListItems(deps) {
   // Single-user: list all items. In 0.3, filter by owner_id from auth context.
-  const items = await deps.query('items', null, {
-    expression: 'item_id <> :empty',
-    names: {},
-    values: { ':empty': { S: '\u0000' } },
-  }).catch(() => []);
-  // Fallback: scan if query doesn't work without index
-  const allItems = items.length > 0 ? items : await deps.scan('items');
+  const allItems = await deps.scan('items');
   return json(200, {
     items: allItems.map((item) => ({
       item_id: item.item_id,
@@ -544,16 +538,17 @@ async function defaultDeps() {
       return res.Item ? unmarshalItem(res.Item) : null;
     },
     async query(table, indexName, keyCondition, scanIndexForward = true) {
-      const res = await ddb.send(
-        new QueryCommand({
-          TableName: tableNames[table],
-          ...(indexName ? { IndexName: indexName } : {}),
-          KeyConditionExpression: keyCondition.expression,
-          ExpressionAttributeNames: keyCondition.names,
-          ExpressionAttributeValues: keyCondition.values,
-          ScanIndexForward: scanIndexForward,
-        })
-      );
+      const params = {
+        TableName: tableNames[table],
+        ...(indexName ? { IndexName: indexName } : {}),
+        KeyConditionExpression: keyCondition.expression,
+        ExpressionAttributeValues: keyCondition.values,
+        ScanIndexForward: scanIndexForward,
+      };
+      if (keyCondition.names && Object.keys(keyCondition.names).length > 0) {
+        params.ExpressionAttributeNames = keyCondition.names;
+      }
+      const res = await ddb.send(new QueryCommand(params));
       return (res.Items || []).map(unmarshalItem);
     },
     async scan(table) {
