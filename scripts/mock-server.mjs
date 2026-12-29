@@ -19,6 +19,9 @@ const reports = {
   'r2': { report_id: 'r2', item_id: 'XYZ789', finder_contact: 'carlos@example.com', message: 'Found your charger at the station.', status: 'contacted', created_at: new Date().toISOString() },
 };
 
+const ITEM_STATUSES = ['active', 'reported', 'returned', 'closed', 'disabled'];
+const REPORT_STATUSES = ['new', 'contacted', 'resolved'];
+
 // In-memory rate limiting: 5 reports/hour/IP
 const RATE_WINDOW_MS = 3600 * 1000;
 const MAX_REPORTS_PER_HOUR = 5;
@@ -158,7 +161,12 @@ const server = http.createServer(async (req, res) => {
         } catch {
           return sendJson(res, 400, { error: 'invalid JSON body' });
         }
-        if (body.status) item.status = body.status;
+        if (body.status !== undefined) {
+          if (!ITEM_STATUSES.includes(body.status)) {
+            return sendJson(res, 400, { error: `status must be one of: ${ITEM_STATUSES.join(', ')}` });
+          }
+          item.status = body.status;
+        }
         if (body.item_label !== undefined) item.item_label = body.item_label;
         if (body.owner_email !== undefined) item.owner_email = body.owner_email;
         if (body.owner_phone !== undefined) item.owner_phone = body.owner_phone;
@@ -194,7 +202,12 @@ const server = http.createServer(async (req, res) => {
       } catch {
         return sendJson(res, 400, { error: 'invalid JSON body' });
       }
-      if (body.status) report.status = body.status;
+      if (body.status !== undefined) {
+        if (!REPORT_STATUSES.includes(body.status)) {
+          return sendJson(res, 400, { error: `status must be one of: ${REPORT_STATUSES.join(', ')}` });
+        }
+        report.status = body.status;
+      }
       return sendJson(res, 200, { ok: true });
     }
 
