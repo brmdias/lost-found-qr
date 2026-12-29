@@ -43,18 +43,27 @@ sam deploy --guided    # set SenderEmail to an address you control
 Then:
 
 1. **Verify the SES identity.** SES sends a verification email to `SenderEmail` on first deploy. Confirm it. In sandbox mode, SES can only send *to* verified addresses too — verify the owner's address for testing, then request production access.
-2. **Upload the frontend:**
+2. **Upload the frontend** (Bash / PowerShell):
    ```bash
    BUCKET=$(aws cloudformation describe-stacks --stack-name <stack> \
      --query 'Stacks[0].Outputs[?OutputKey==`SiteBucketName`].OutputValue' --output text)
    aws s3 sync frontend/ s3://$BUCKET/
    ```
-3. **Seed items:**
+   ```powershell
+   $bucket = aws cloudformation describe-stacks --stack-name lost-found-qr --query "Stacks[0].Outputs[?OutputKey=='SiteBucketName'].OutputValue" --output text
+   aws s3 sync frontend/ "s3://$bucket/"
+   ```
+3. **Seed items** (Bash / PowerShell):
    ```bash
    cp items.example.csv items.csv   # edit with your stickers
    TABLE=$(aws cloudformation describe-stacks --stack-name <stack> \
      --query 'Stacks[0].Outputs[?OutputKey==`ItemsTableName`].OutputValue' --output text)
    node scripts/seed-items.mjs --csv items.csv --table "$TABLE" --owner-email you@example.com
+   ```
+   ```powershell
+   copy items.example.csv items.csv   # edit with your stickers
+   $table = aws cloudformation describe-stacks --stack-name lost-found-qr --query "Stacks[0].Outputs[?OutputKey=='ItemsTableName'].OutputValue" --output text
+   node scripts/seed-items.mjs --csv items.csv --table $table --owner-email you@example.com
    ```
 4. **Generate stickers:**
    ```bash
