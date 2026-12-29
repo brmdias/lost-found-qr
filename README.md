@@ -2,7 +2,7 @@
 
 Each sticker carries a QR code linking to `https://yourdomain.com/item/{ID}`. A finder scans it, lands on a mobile-first page, and leaves a message. The owner is notified by email (optionally SMS) and decides whether to reply. The finder never sees any owner data.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the end-to-end request flow (QR scan → CloudFront → S3/API Gateway) and the rationale behind the CloudFront fronting.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the end-to-end request flow (QR scan → CloudFront → S3/API Gateway) and what each stack component does.
 
 ## Stack
 

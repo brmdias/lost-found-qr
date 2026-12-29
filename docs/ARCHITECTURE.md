@@ -1,4 +1,4 @@
-# Architecture: request flow, end to end
+# Architecture: request flow and components
 
 When someone scans a sticker, this happens:
 
@@ -15,32 +15,36 @@ CloudFront (the only public entry point)
                                            (the page's JS reads the ID from the URL and calls /v1/item/ABC123)
 ```
 
-S3 is **private** — the only way in is via CloudFront, enforced by a bucket policy that only allows requests presenting CloudFront's signature for this exact distribution (OAC). Lambda is likewise unpublic except through API Gateway.
+S3 is **private** — the only way in is via CloudFront, enforced by a bucket policy that only allows requests presenting CloudFront's signature for this exact distribution (OAC). Lambda is likewise reachable only through API Gateway.
 
-## Why CloudFront is there
+## Components
 
-1. **HTTPS.** This is the big one. S3's website-hosting mode is HTTP-only — to get HTTPS on an S3 site you need a CDN in front of it. The handoff required HTTPS, and browsers agree: on plain HTTP, the page shows "Not secure", some networks (carriers, public Wi-Fi captive portals) inject content into it, and several browser APIs only work in a secure context.
+- **CloudFront distribution** — the single public entry point. Terminates HTTPS for the whole site, routes `/v1/*` to the API origin and every other path to the S3 origin, and caches the static page at the edge.
 
-2. **Same-origin API.** CloudFront routes `/v1/*` to API Gateway under the same domain, so the page can `fetch('/v1/report')` relative — no CORS preflights, no API URL baked into the HTML, and you can later swap the API endpoint or add a custom domain without touching the page.
+- **S3 bucket (`SiteBucket`)** — private static hosting for the finder page (`frontend/index.html`, sync'd on deploy). All public access is blocked; objects can only be read through CloudFront.
 
-3. **Path rewriting.** `/item/ABC123` isn't a real file — the CloudFront Function rewrites extensionless paths to `/index.html`. That's what makes clean QR URLs work.
+- **Origin Access Control + bucket policy** — the OAC makes CloudFront sign its requests to S3 (SigV4). The bucket policy allows `s3:GetObject` only for the CloudFront service principal and only when the request references this distribution's ARN, so no other origin or user can read the bucket.
 
-4. **Free at your scale.** CloudFront's free tier is 1 TB/month and 10M requests. At ~50 scans/month you're at 0.00x% of that. `PriceClass_100` keeps edge locations (and cost exposure) minimal.
+- **CloudFront Function (`UrlRewriteFunction`)** — runs at each edge on viewer requests. Extensionless paths such as `/item/ABC123` are rewritten to `/index.html` (and `/` paths get `index.html` appended), which is what makes clean QR URLs serve the single-page app.
 
-## The honest cons
+- **API Gateway (`HttpApi`)** — the HTTP API fronting the Lambda. Exposes exactly two routes: `GET /v1/item/{item_id}` and `POST /v1/report`. CORS is open (the page calls it same-origin through CloudFront, but direct calls work too), and access logs go to a CloudWatch log group with 30-day retention.
 
-- **It's the slowest part of the stack.** Creating/updating a distribution takes ~5 minutes — most of your deploy time.
-- **One more moving part.** Two origins, an OAC, a rewrite function, a bucket policy with a source-ARN condition — the template's complexity is mostly CloudFront's. It's also historically where deploys of this stack have failed.
-- **Caching can bite you.** This is the one that will actually affect you: CloudFront caches `index.html`. After you change the page and re-sync to S3, visitors may keep getting the old version until the cache expires. The fix is an invalidation:
-  ```bash
-  aws cloudfront create-invalidation --distribution-id <DIST_ID> --paths "/index.html" "/"
-  ```
-- **Custom domains need ACM certificates** issued in `us-east-1` specifically for CloudFront — a known annoyance if you add `yourdomain.com` later.
+- **Lambda (`ApiFunction`)** — one Node.js 22 handler for both routes. It validates and sanitizes finder input, enforces rate limiting, reads/write DynamoDB, and triggers owner notifications. `GET /v1/item/{id}` returns only `item_id`, `item_label`, and `status` — never owner fields. Notification failures are logged, never surfaced to the finder.
 
-## Can you remove it?
+- **DynamoDB `items` table** — the registry of stickers: `item_id`, label, status, owner email/phone, and per-item `notify_email`/`notify_sms` flags. Seeded by `scripts/seed-items.mjs`.
 
-Yes, it's mechanically simple — swap the S3 origin for an S3 *website* endpoint (HTTP), point the page at the absolute API Gateway URL (CORS is already enabled on the API for exactly this reason), and handle `/item/xxx` with an S3 error-document redirect. The stack gets smaller, deploys in ~1 minute, and loses the invalidation gotcha.
+- **DynamoDB `reports` table** — one record per finder submission (finder name/contact, message, timestamp), with an `item_id`-indexed GSI for looking up an item's reports.
 
-But I'd argue against it, for one decisive reason: **you lose HTTPS**. A lost-and-found page is a trust product — a stranger who scans a sticker and lands on `http://…` with a "Not secure" banner is measurably less likely to type their name and contact into a form. HTTPS also future-proofs you (browser APIs such as clipboard and geolocation require a secure context) and, at 50 scans a month, CloudFront costs nothing while quietly solving three problems (TLS, routing, same-origin).
+- **DynamoDB `rate_limits` table** — per-IP report counters with a TTL on `expires_at`, enforcing 5 reports/hour/IP without any always-present state.
 
-The middle path, if CloudFront ever feels like too much: keep it but simplify — e.g., serve the page with a short `Cache-Control` header so updates appear without invalidations.
+- **SES** — emails the owner a "Someone found your item" message containing the finder's contact and message, sent from the verified `SenderEmail` identity.
+
+- **SNS** — optional SMS heads-up ("Someone found your item …"), sent only for items with `notify_sms` enabled and an `owner_phone` on file.
+
+## Supporting tooling
+
+- `frontend/index.html` — the mobile-first finder page; plain HTML/CSS/JS, no build step. Reads the item ID from the URL and calls the API same-origin.
+- `scripts/generate-qr.mjs` — turns the items CSV into QR codes (SVG/PNG) and a print-ready sticker sheet.
+- `scripts/seed-items.mjs` — loads the items CSV into the DynamoDB `items` table.
+- `scripts/mock-server.mjs` — serves the frontend with a mocked API locally (`npm run mock`).
+- `test/run-tests.mjs` — handler tests with fake AWS dependencies (`npm test`).
