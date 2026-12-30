@@ -300,6 +300,26 @@
   </div>
 </div>
 
+<!-- Change status modal -->
+<div id="status-modal" class="modal-overlay" hidden>
+  <div class="modal" role="dialog" aria-labelledby="status-modal-title">
+    <div class="modal-header">
+      <h2 id="status-modal-title">Change status</h2>
+      <button class="modal-close" id="close-status-modal" aria-label="Close">&times;</button>
+    </div>
+    <form id="status-form" novalidate>
+      <input type="hidden" id="status-item-id">
+      <label for="status-select">New status</label>
+      <select id="status-select"></select>
+      <p id="status-error" class="error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" id="cancel-status">Cancel</button>
+        <button type="submit" id="save-status-btn">Save</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <script>
 (function () {
   'use strict';
@@ -437,16 +457,17 @@
   }
 
   function changeItemStatus(itemId, currentStatus) {
-    var next = prompt('Change status to:\n' + ITEM_STATUSES.filter(function (s) { return s !== currentStatus; }).join(', '),
-      currentStatus);
-    if (next && ITEM_STATUSES.indexOf(next) !== -1 && next !== currentStatus) {
-      apiCall('PATCH', '/v1/owner/items/' + encodeURIComponent(itemId), { status: next })
-        .then(function () {
-          showGlobalSuccess('Status updated to ' + next);
-          loadItems();
-        })
-        .catch(function (err) { showGlobalError(err.message); });
-    }
+    document.getElementById('status-item-id').value = itemId;
+    var select = document.getElementById('status-select');
+    select.innerHTML = ITEM_STATUSES.filter(function (s) { return s !== currentStatus; }).map(function (s) {
+      return '<option value="' + s + '">' + s + '</option>';
+    }).join('');
+    document.getElementById('status-error').hidden = true;
+    document.getElementById('status-modal').hidden = false;
+  }
+
+  function closeStatusModal() {
+    document.getElementById('status-modal').hidden = true;
   }
 
   function updateReportStatus(reportId, status) {
@@ -488,8 +509,39 @@
   document.getElementById('create-modal').addEventListener('click', function (ev) {
     if (ev.target === this) closeModal();
   });
+
+  // Status modal controls
+  document.getElementById('close-status-modal').addEventListener('click', closeStatusModal);
+  document.getElementById('cancel-status').addEventListener('click', closeStatusModal);
+  document.getElementById('status-modal').addEventListener('click', function (ev) {
+    if (ev.target === this) closeStatusModal();
+  });
+  document.getElementById('status-form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var itemId = document.getElementById('status-item-id').value;
+    var newStatus = document.getElementById('status-select').value;
+    var errEl = document.getElementById('status-error');
+    errEl.hidden = true;
+    var btn = document.getElementById('save-status-btn');
+    btn.disabled = true;
+    apiCall('PATCH', '/v1/owner/items/' + encodeURIComponent(itemId), { status: newStatus })
+      .then(function () {
+        showGlobalSuccess('Status updated to ' + newStatus);
+        closeStatusModal();
+        loadItems();
+      })
+      .catch(function (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      })
+      .finally(function () { btn.disabled = false; });
+  });
+
   document.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Escape' && !document.getElementById('create-modal').hidden) closeModal();
+    if (ev.key === 'Escape') {
+      if (!document.getElementById('create-modal').hidden) closeModal();
+      if (!document.getElementById('status-modal').hidden) closeStatusModal();
+    }
   });
 
   // Event delegation for item/report actions
