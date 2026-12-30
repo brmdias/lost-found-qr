@@ -337,7 +337,7 @@
 
   function redirectToLogin() {
     var redirectUri = encodeURIComponent(window.location.origin + '/owner.html');
-    var authUrl = 'https://' + COGNITO_DOMAIN + '/login?'
+    var authUrl = 'https://' + COGNITO_DOMAIN + '/oauth2/authorize?'
       + 'client_id=' + encodeURIComponent(COGNITO_CLIENT_ID)
       + '&response_type=token'
       + '&scope=email+openid+profile'
