@@ -11,6 +11,12 @@ Parameters:
     Description: >
       Verified SES sender address for owner notifications. Must be a real
       address you control; SES sends a verification email on first deploy.
+  SiteBaseUrl:
+    Type: String
+    Default: ''
+    Description: >
+      Base URL of the site (e.g. https://d123abc.cloudfront.net).
+      Used as Cognito callback/logout URL. If empty, Cognito defaults are used.
 
 Globals:
   Function:
@@ -18,6 +24,9 @@ Globals:
     Architectures: [arm64]
     MemorySize: 256
     Timeout: 10
+
+Conditions:
+  HasSiteBaseUrl: !Not [!Equals [!Ref SiteBaseUrl, '']]
 
 Resources:
 
@@ -56,10 +65,14 @@ Resources:
       PreventUserExistenceErrors: ENABLED
       SupportedIdentityProviders:
         - COGNITO
-      CallbackURLs:
-        - !Sub 'https://${Distribution.DomainName}/owner.html'
-      LogoutURLs:
-        - !Sub 'https://${Distribution.DomainName}/owner.html'
+      CallbackURLs: !If
+        - HasSiteBaseUrl
+        - - !Sub '${SiteBaseUrl}/owner.html'
+        - - !Ref AWS::NoValue
+      LogoutURLs: !If
+        - HasSiteBaseUrl
+        - - !Sub '${SiteBaseUrl}/owner.html'
+        - - !Ref AWS::NoValue
 
   UserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
