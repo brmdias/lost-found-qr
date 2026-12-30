@@ -77,7 +77,7 @@ Resources:
   UserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
     Properties:
-      Domain: !Sub '${AWS::StackName}-${AWS::AccountId}'
+      Domain: !Sub 'lfq-${AWS::AccountId}'
       UserPoolId: !Ref UserPool
 
   ItemsTable:
@@ -343,6 +343,22 @@ Resources:
           return request;
         }
 
+  ApiOriginRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-api-origin-request'
+        Comment: Pass Authorization and Content-Type headers to API Gateway
+        CookiesConfig:
+          CookieBehavior: none
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers:
+            - Authorization
+            - Content-Type
+        QueryStringsConfig:
+          QueryStringBehavior: all
+
   Distribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -377,7 +393,7 @@ Resources:
             ViewerProtocolPolicy: redirect-to-https
             Compress: true
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
-            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            OriginRequestPolicyId: !GetAtt ApiOriginRequestPolicy.Id
             AllowedMethods: [HEAD, DELETE, POST, GET, OPTIONS, PUT, PATCH]
 
   SiteBucketPolicy:
