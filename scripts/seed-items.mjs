@@ -12,9 +12,14 @@ const csvPath = arg('csv', 'items.csv');
 const table = arg('table', process.env.ITEMS_TABLE);
 const region = arg('region', process.env.AWS_REGION || 'eu-west-1');
 const fallbackOwnerEmail = arg('owner-email', process.env.OWNER_EMAIL || '');
+const ownerId = arg('owner-id', process.env.OWNER_ID || '');
 
 if (!table) {
-  console.error('Usage: node scripts/seed-items.mjs --table items --csv items.csv [--owner-email you@example.com] [--region eu-west-1]');
+  console.error('Usage: node scripts/seed-items.mjs --table items --csv items.csv --owner-id <cognito-sub> [--owner-email you@example.com] [--region eu-west-1]');
+  process.exit(1);
+}
+if (!ownerId) {
+  console.error('Provide an owner ID via --owner-id or OWNER_ID env var (the Cognito user sub).');
   process.exit(1);
 }
 if (!fallbackOwnerEmail) {
@@ -38,7 +43,7 @@ for (const row of rows) {
       TableName: table,
       Item: {
         item_id: { S: item_id },
-        owner_id: { S: 'default' },
+        owner_id: { S: ownerId },
         owner_email: { S: owner_email },
         ...(row.owner_phone ? { owner_phone: { S: row.owner_phone.trim() } } : {}),
         notify_email: { BOOL: (row.notify_email || 'true').toLowerCase() !== 'false' },
@@ -57,7 +62,7 @@ for (const row of rows) {
     throw err;
   });
   seeded++;
-  console.log(`seeded ${item_id} -> ${owner_email}`);
+  console.log(`seeded ${item_id} -> ${owner_email} (owner: ${ownerId})`);
 }
 
 console.log(`done, ${seeded} item(s) processed into table ${table}`);
