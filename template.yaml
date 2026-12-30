@@ -74,9 +74,22 @@ Resources:
       AttributeDefinitions:
         - AttributeName: item_id
           AttributeType: S
+        - AttributeName: owner_id
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
       KeySchema:
         - AttributeName: item_id
           KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: owner_id-index
+          KeySchema:
+            - AttributeName: owner_id
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
 
@@ -177,13 +190,10 @@ Resources:
                 - !GetAtt ReportsTable.Arn
                 - !GetAtt RateLimitTable.Arn
             - Effect: Allow
-              Action: dynamodb:Scan
-              Resource: !GetAtt ItemsTable.Arn
-            - Effect: Allow
               Action: dynamodb:Query
               Resource:
                 - !Sub '${ReportsTable.Arn}/index/item_id-index'
-                - !GetAtt ItemsTable.Arn
+                - !Sub '${ItemsTable.Arn}/index/owner_id-index'
             - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}'
