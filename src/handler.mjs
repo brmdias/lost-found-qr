@@ -12,6 +12,7 @@ const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_RE = /^\+?[0-9][0-9\s().-]{6,19}$/;
 
 const MAX_REPORTS_PER_HOUR = 5;
+const MAX_OWNER_REQUESTS_PER_HOUR = 100;
 const RATE_WINDOW_SECONDS = 3600;
 
 const MAX_NAME_LENGTH = 100;
@@ -71,15 +72,30 @@ function getOwnerId(event) {
   return claims.sub || null;
 }
 
-async function checkRateLimit(deps, ip) {
+async function checkRateLimit(deps, ip, userKey = null) {
   const nowSeconds = Math.floor(deps.now() / 1000);
   const windowIndex = Math.floor(nowSeconds / RATE_WINDOW_SECONDS);
-  const pk = `${ip}#${windowIndex}`;
   const expiresAt = nowSeconds + 2 * RATE_WINDOW_SECONDS;
-  const written = await deps.putItem('rate', { pk, count: 1, expires_at: expiresAt }, 'attribute_not_exists(pk)');
-  if (written) return true;
-  const count = await deps.increment('rate', { pk }, 'count', expiresAt);
-  return count <= MAX_REPORTS_PER_HOUR;
+
+  // Per-IP limit
+  const ipPk = `ip#${ip}#${windowIndex}`;
+  const ipWritten = await deps.putItem('rate', { pk: ipPk, count: 1, expires_at: expiresAt }, 'attribute_not_exists(pk)');
+  if (!ipWritten) {
+    const ipCount = await deps.increment('rate', { pk: ipPk }, 'count', expiresAt);
+    if (ipCount > MAX_REPORTS_PER_HOUR) return false;
+  }
+
+  // Per-user limit (owner routes only)
+  if (userKey) {
+    const userPk = `user#${userKey}#${windowIndex}`;
+    const userWritten = await deps.putItem('rate', { pk: userPk, count: 1, expires_at: expiresAt }, 'attribute_not_exists(pk)');
+    if (!userWritten) {
+      const userCount = await deps.increment('rate', { pk: userPk }, 'count', expiresAt);
+      if (userCount > MAX_OWNER_REQUESTS_PER_HOUR) return false;
+    }
+  }
+
+  return true;
 }
 
 function validateReport(body) {
@@ -449,6 +465,12 @@ export function createHandler(deps) {
       const isOwnerRoute = path.startsWith('/v1/owner/');
       if (isOwnerRoute && !ownerId) {
         return json(401, { error: 'authentication required' });
+      }
+      if (isOwnerRoute && ownerId) {
+        const allowed = await checkRateLimit(deps, sourceIp(event), ownerId);
+        if (!allowed) {
+          return json(429, { error: 'too many requests, try again later' });
+        }
       }
 
       if (method === 'GET') {

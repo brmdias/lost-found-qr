@@ -571,6 +571,26 @@ test('owner: update report with invalid status returns 400', async () => {
   assert.equal(res.statusCode, 400);
 });
 
+test('owner: rate limit blocks after 100 requests per hour per user', async () => {
+  const { deps } = makeDeps();
+  const handler = createHandler(deps);
+  for (let i = 0; i < 100; i++) {
+    const event = ownerEvent('GET', '/v1/owner/items');
+    event.requestContext.http.sourceIp = `10.0.0.${i}`;
+    const res = await handler(event);
+    assert.equal(res.statusCode, 200, `request ${i + 1}`);
+  }
+  const event101 = ownerEvent('GET', '/v1/owner/items');
+  event101.requestContext.http.sourceIp = '10.0.1.1';
+  const res101 = await handler(event101);
+  assert.equal(res101.statusCode, 429);
+  // Different user is not affected
+  const otherEvent = ownerEvent('GET', '/v1/owner/items', null, OTHER_OWNER_ID);
+  otherEvent.requestContext.http.sourceIp = '10.0.1.2';
+  const otherRes = await handler(otherEvent);
+  assert.equal(otherRes.statusCode, 200);
+});
+
 test('unknown route returns 404 JSON', async () => {
   const { deps } = makeDeps();
   const handler = createHandler(deps);
