@@ -1,14 +1,14 @@
 # Roadmap
 
-Evolution of the Lost & Found QR sticker app, from the current single-user prototype to a hardened public service.
+Evolution of the Lost & Found QR sticker app, from the initial single-user prototype to a hardened public service.
 
-## 0.1 — Current state
+## 0.1 — Previous state
 
-Finder scans a QR code, submits a form, and the owner is notified by email. Owners can manage items and view reports through the owner dashboard (`frontend/owner.html`). There is no authentication yet.
+Finder scanned a QR code, submitted a form, and the owner was notified by email. Items were seeded via CSV; there was no authentication and no owner UI.
 
-Foundation in place: private S3 + CloudFront OAC, per-IP rate limiting, input sanitization, no owner data leakage in the `GET /v1/item/{id}` endpoint, structured Lambda logs, CloudWatch dashboard and alarms, and CI/CD pipelines (tests + `sam validate` on PR, repeatable dev deploy).
+Foundation was already in place: private S3 + CloudFront OAC, per-IP rate limiting, input sanitization, and no owner data leakage in the `GET /v1/item/{id}` endpoint.
 
-## 0.2 — Owner item management (single-user) ✅ Implemented
+## 0.2 — Current state: Owner item management (single-user)
 
 All deliverables completed:
 
