@@ -11,6 +11,12 @@ Parameters:
     Description: >
       Verified SES sender address for owner notifications. Must be a real
       address you control; SES sends a verification email on first deploy.
+  SiteBaseUrl:
+    Type: String
+    Default: ''
+    Description: >
+      Base URL of the site (e.g. https://d123abc.cloudfront.net).
+      Used as Cognito callback/logout URL. If empty, Cognito defaults are used.
 
 Globals:
   Function:
@@ -19,7 +25,68 @@ Globals:
     MemorySize: 256
     Timeout: 10
 
+Conditions:
+  HasSiteBaseUrl: !Not [!Equals [!Ref SiteBaseUrl, '']]
+
 Resources:
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-owners'
+      AutoVerifiedAttributes:
+        - email
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub '${AWS::StackName}-web'
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+        - implicit
+      AllowedOAuthScopes:
+        - email
+        - openid
+        - profile
+      PreventUserExistenceErrors: ENABLED
+      SupportedIdentityProviders:
+        - COGNITO
+      CallbackURLs: !If
+        - HasSiteBaseUrl
+        - - !Sub '${SiteBaseUrl}/owner.html'
+        - - !Ref AWS::NoValue
+      LogoutURLs: !If
+        - HasSiteBaseUrl
+        - - !Sub '${SiteBaseUrl}/owner.html'
+        - - !Ref AWS::NoValue
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub '${AWS::StackName}-${AWS::AccountId}'
+      UserPoolId: !Ref UserPool
 
   ItemsTable:
     Type: AWS::DynamoDB::Table
@@ -28,9 +95,22 @@ Resources:
       AttributeDefinitions:
         - AttributeName: item_id
           AttributeType: S
+        - AttributeName: owner_id
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
       KeySchema:
         - AttributeName: item_id
           KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: owner_id-index
+          KeySchema:
+            - AttributeName: owner_id
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
 
@@ -81,6 +161,7 @@ Resources:
           - '*'
         AllowHeaders:
           - content-type
+          - authorization
         AllowMethods:
           - GET
           - POST
@@ -91,6 +172,14 @@ Resources:
       AccessLogSettings:
         DestinationArn: !GetAtt ApiAccessLogs.Arn
         Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status"}'
+      Auth:
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: '$request.header.Authorization'
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}'
+              audience:
+                - !Ref UserPoolClient
 
   ApiAccessLogs:
     Type: AWS::Logs::LogGroup
@@ -122,13 +211,10 @@ Resources:
                 - !GetAtt ReportsTable.Arn
                 - !GetAtt RateLimitTable.Arn
             - Effect: Allow
-              Action: dynamodb:Scan
-              Resource: !GetAtt ItemsTable.Arn
-            - Effect: Allow
               Action: dynamodb:Query
               Resource:
                 - !Sub '${ReportsTable.Arn}/index/item_id-index'
-                - !GetAtt ItemsTable.Arn
+                - !Sub '${ItemsTable.Arn}/index/owner_id-index'
             - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}'
@@ -154,42 +240,56 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /v1/owner/items
             Method: GET
+            Auth:
+              Authorizer: CognitoJwt
         OwnerCreateItem:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /v1/owner/items
             Method: POST
+            Auth:
+              Authorizer: CognitoJwt
         OwnerGetItem:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /v1/owner/items/{item_id}
             Method: GET
+            Auth:
+              Authorizer: CognitoJwt
         OwnerUpdateItem:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /v1/owner/items/{item_id}
             Method: PATCH
+            Auth:
+              Authorizer: CognitoJwt
         OwnerDeleteItem:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /v1/owner/items/{item_id}
             Method: DELETE
+            Auth:
+              Authorizer: CognitoJwt
         OwnerListReports:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /v1/owner/items/{item_id}/reports
             Method: GET
+            Auth:
+              Authorizer: CognitoJwt
         OwnerUpdateReport:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /v1/owner/reports/{report_id}
             Method: PATCH
+            Auth:
+              Authorizer: CognitoJwt
 
     Metadata:
       BuildMethod: esbuild
@@ -431,3 +531,12 @@ Outputs:
   SenderEmailIdentity:
     Description: SES identity to verify before notifications work
     Value: !Ref SenderEmailIdentity
+  UserPoolId:
+    Description: Cognito User Pool ID for owner authentication
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Cognito User Pool Client ID for the web app
+    Value: !Ref UserPoolClient
+  UserPoolDomain:
+    Description: Cognito Hosted UI domain
+    Value: !Sub '${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com'

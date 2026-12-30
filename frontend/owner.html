@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="cognito-user-pool-id" content="">
+<meta name="cognito-client-id" content="">
+<meta name="cognito-domain" content="">
 <title>Owner Dashboard — Lost & Found</title>
 <style>
   :root {
@@ -248,6 +251,7 @@
       </div>
       <div class="auto">
         <button id="open-create-modal">+ New item</button>
+        <button id="logout-btn" class="secondary" style="margin-left: 8px;">Logout</button>
       </div>
     </div>
     <p id="global-error" class="error" role="alert" hidden></p>
@@ -313,6 +317,66 @@
   var ITEM_STATUSES = ['active', 'reported', 'returned', 'closed', 'disabled'];
   var REPORT_STATUSES = ['new', 'contacted', 'resolved'];
 
+  // --- Auth ---
+  var COGNITO_USER_POOL_ID = document.querySelector('meta[name="cognito-user-pool-id"]').content;
+  var COGNITO_CLIENT_ID = document.querySelector('meta[name="cognito-client-id"]').content;
+  var COGNITO_DOMAIN = document.querySelector('meta[name="cognito-domain"]').content;
+  var TOKEN_KEY = 'lf_owner_id_token';
+
+  function getIdToken() {
+    return localStorage.getItem(TOKEN_KEY);
+  }
+
+  function setIdToken(token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  }
+
+  function clearIdToken() {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+
+  function redirectToLogin() {
+    var redirectUri = encodeURIComponent(window.location.origin + '/owner.html');
+    var authUrl = 'https://' + COGNITO_DOMAIN + '/oauth2/authorize?'
+      + 'client_id=' + encodeURIComponent(COGNITO_CLIENT_ID)
+      + '&response_type=token'
+      + '&scope=email+openid+profile'
+      + '&redirect_uri=' + redirectUri;
+    window.location.href = authUrl;
+  }
+
+  function handleAuthCallback() {
+    var hash = window.location.hash;
+    if (!hash || hash.length < 2) return false;
+    var params = new URLSearchParams(hash.substring(1));
+    var idToken = params.get('id_token');
+    if (idToken) {
+      setIdToken(idToken);
+      // Clean the URL
+      window.history.replaceState(null, '', window.location.pathname);
+      return true;
+    }
+    var error = params.get('error');
+    if (error) {
+      console.error('Auth error:', error, params.get('error_description'));
+    }
+    return false;
+  }
+
+  function logout() {
+    clearIdToken();
+    var logoutUrl = 'https://' + COGNITO_DOMAIN + '/logout?'
+      + 'client_id=' + encodeURIComponent(COGNITO_CLIENT_ID)
+      + '&logout_uri=' + encodeURIComponent(window.location.origin + '/owner.html');
+    window.location.href = logoutUrl;
+  }
+
+  // Initialize auth
+  if (!handleAuthCallback() && !getIdToken()) {
+    redirectToLogin();
+    return;
+  }
+
   function showGlobalError(msg) {
     var el = document.getElementById('global-error');
     el.textContent = msg;
@@ -330,11 +394,20 @@
 
   function apiCall(method, path, body) {
     var opts = { method: method, headers: { accept: 'application/json' } };
+    var token = getIdToken();
+    if (token) {
+      opts.headers['authorization'] = 'Bearer ' + token;
+    }
     if (body) {
       opts.headers['content-type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
     return fetch(path, opts).then(function (res) {
+      if (res.status === 401) {
+        clearIdToken();
+        redirectToLogin();
+        return Promise.reject(new Error('Session expired'));
+      }
       return res.json().then(function (data) {
         if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
         return data;
@@ -483,6 +556,7 @@
   }
 
   document.getElementById('open-create-modal').addEventListener('click', openModal);
+  document.getElementById('logout-btn').addEventListener('click', logout);
   document.getElementById('close-modal').addEventListener('click', closeModal);
   document.getElementById('cancel-create').addEventListener('click', closeModal);
   document.getElementById('create-modal').addEventListener('click', function (ev) {

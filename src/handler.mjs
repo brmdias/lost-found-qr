@@ -12,6 +12,7 @@ const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_RE = /^\+?[0-9][0-9\s().-]{6,19}$/;
 
 const MAX_REPORTS_PER_HOUR = 5;
+const MAX_OWNER_REQUESTS_PER_HOUR = 100;
 const RATE_WINDOW_SECONDS = 3600;
 
 const MAX_NAME_LENGTH = 100;
@@ -20,7 +21,6 @@ const MAX_MESSAGE_LENGTH = 1000;
 
 const ITEM_STATUSES = ['active', 'reported', 'returned', 'closed', 'disabled'];
 const REPORT_STATUSES = ['new', 'contacted', 'resolved'];
-const DEFAULT_OWNER_ID = 'default';
 
 // Items in these statuses can receive new reports
 const ACCEPTING_REPORTS_STATUSES = ['active', 'reported'];
@@ -65,15 +65,37 @@ function sourceIp(event) {
   return event.requestContext?.http?.sourceIp || 'unknown';
 }
 
-async function checkRateLimit(deps, ip) {
+function getOwnerId(event) {
+  const claims = event.requestContext?.authorizer?.jwt?.claims
+    || event.requestContext?.authorizer?.claims
+    || {};
+  return claims.sub || null;
+}
+
+async function checkRateLimit(deps, ip, userKey = null) {
   const nowSeconds = Math.floor(deps.now() / 1000);
   const windowIndex = Math.floor(nowSeconds / RATE_WINDOW_SECONDS);
-  const pk = `${ip}#${windowIndex}`;
   const expiresAt = nowSeconds + 2 * RATE_WINDOW_SECONDS;
-  const written = await deps.putItem('rate', { pk, count: 1, expires_at: expiresAt }, 'attribute_not_exists(pk)');
-  if (written) return true;
-  const count = await deps.increment('rate', { pk }, 'count', expiresAt);
-  return count <= MAX_REPORTS_PER_HOUR;
+
+  // Per-IP limit
+  const ipPk = `ip#${ip}#${windowIndex}`;
+  const ipWritten = await deps.putItem('rate', { pk: ipPk, count: 1, expires_at: expiresAt }, 'attribute_not_exists(pk)');
+  if (!ipWritten) {
+    const ipCount = await deps.increment('rate', { pk: ipPk }, 'count', expiresAt);
+    if (ipCount > MAX_REPORTS_PER_HOUR) return false;
+  }
+
+  // Per-user limit (owner routes only)
+  if (userKey) {
+    const userPk = `user#${userKey}#${windowIndex}`;
+    const userWritten = await deps.putItem('rate', { pk: userPk, count: 1, expires_at: expiresAt }, 'attribute_not_exists(pk)');
+    if (!userWritten) {
+      const userCount = await deps.increment('rate', { pk: userPk }, 'count', expiresAt);
+      if (userCount > MAX_OWNER_REQUESTS_PER_HOUR) return false;
+    }
+  }
+
+  return true;
 }
 
 function validateReport(body) {
@@ -214,11 +236,14 @@ function validateItemInput(body) {
   return { item_label, owner_email, owner_phone, notify_email, notify_sms };
 }
 
-async function handleOwnerListItems(deps) {
-  // Single-user: list all items. In 0.3, filter by owner_id from auth context.
-  const allItems = await deps.scan('items');
+async function handleOwnerListItems(deps, ownerId) {
+  const items = await deps.query('items', 'owner_id-index', {
+    expression: 'owner_id = :owner_id',
+    names: {},
+    values: { ':owner_id': { S: ownerId } },
+  }, false);
   return json(200, {
-    items: allItems.map((item) => ({
+    items: items.map((item) => ({
       item_id: item.item_id,
       item_label: item.item_label || '',
       status: item.status || 'active',
@@ -231,7 +256,7 @@ async function handleOwnerListItems(deps) {
   });
 }
 
-async function handleOwnerCreateItem(deps, body) {
+async function handleOwnerCreateItem(deps, body, ownerId) {
   if (!body) {
     return json(400, { error: 'invalid JSON body' });
   }
@@ -252,7 +277,7 @@ async function handleOwnerCreateItem(deps, body) {
 
   const item = {
     item_id,
-    owner_id: DEFAULT_OWNER_ID,
+    owner_id: ownerId,
     item_label: fields.item_label,
     owner_email: fields.owner_email,
     ...(fields.owner_phone ? { owner_phone: fields.owner_phone } : {}),
@@ -262,7 +287,7 @@ async function handleOwnerCreateItem(deps, body) {
     created_at: new Date(deps.now()).toISOString(),
   };
   await deps.putItem('items', item, 'attribute_not_exists(item_id)');
-  log('info', 'item created', { item_id: item.item_id });
+  log('info', 'item created', { item_id: item.item_id, owner_id: ownerId });
 
   return json(201, {
     item_id: item.item_id,
@@ -271,12 +296,12 @@ async function handleOwnerCreateItem(deps, body) {
   });
 }
 
-async function handleOwnerGetItem(deps, itemId) {
+async function handleOwnerGetItem(deps, itemId, ownerId) {
   if (!ITEM_ID_RE.test(itemId)) {
     return json(404, { error: 'item not found' });
   }
   const item = await deps.getItem('items', { item_id: itemId });
-  if (!item) {
+  if (!item || item.owner_id !== ownerId) {
     return json(404, { error: 'item not found' });
   }
   return json(200, {
@@ -291,7 +316,7 @@ async function handleOwnerGetItem(deps, itemId) {
   });
 }
 
-async function handleOwnerUpdateItem(deps, itemId, body) {
+async function handleOwnerUpdateItem(deps, itemId, body, ownerId) {
   if (!ITEM_ID_RE.test(itemId)) {
     return json(404, { error: 'item not found' });
   }
@@ -300,7 +325,7 @@ async function handleOwnerUpdateItem(deps, itemId, body) {
   }
 
   const item = await deps.getItem('items', { item_id: itemId });
-  if (!item) {
+  if (!item || item.owner_id !== ownerId) {
     return json(404, { error: 'item not found' });
   }
 
@@ -352,25 +377,25 @@ async function handleOwnerUpdateItem(deps, itemId, body) {
   return json(200, { ok: true });
 }
 
-async function handleOwnerDeleteItem(deps, itemId) {
+async function handleOwnerDeleteItem(deps, itemId, ownerId) {
   if (!ITEM_ID_RE.test(itemId)) {
     return json(404, { error: 'item not found' });
   }
   const item = await deps.getItem('items', { item_id: itemId });
-  if (!item) {
+  if (!item || item.owner_id !== ownerId) {
     return json(404, { error: 'item not found' });
   }
   await deps.updateItem('items', { item_id: itemId }, { status: 'disabled' });
-  log('info', 'item deactivated', { item_id: itemId });
+  log('info', 'item deactivated', { item_id: itemId, owner_id: ownerId });
   return json(200, { ok: true });
 }
 
-async function handleOwnerListReports(deps, itemId) {
+async function handleOwnerListReports(deps, itemId, ownerId) {
   if (!ITEM_ID_RE.test(itemId)) {
     return json(404, { error: 'item not found' });
   }
   const item = await deps.getItem('items', { item_id: itemId });
-  if (!item) {
+  if (!item || item.owner_id !== ownerId) {
     return json(404, { error: 'item not found' });
   }
 
@@ -393,7 +418,7 @@ async function handleOwnerListReports(deps, itemId) {
   });
 }
 
-async function handleOwnerUpdateReport(deps, reportId, body) {
+async function handleOwnerUpdateReport(deps, reportId, body, ownerId) {
   if (!body) {
     return json(400, { error: 'invalid JSON body' });
   }
@@ -405,6 +430,11 @@ async function handleOwnerUpdateReport(deps, reportId, body) {
 
   const report = await deps.getItem('reports', { report_id: reportId });
   if (!report) {
+    return json(404, { error: 'report not found' });
+  }
+
+  const item = await deps.getItem('items', { item_id: report.item_id });
+  if (!item || item.owner_id !== ownerId) {
     return json(404, { error: 'report not found' });
   }
 
@@ -431,6 +461,18 @@ export function createHandler(deps) {
         return { statusCode: 204, headers: { 'access-control-allow-origin': '*' }, body: '' };
       }
 
+      const ownerId = getOwnerId(event);
+      const isOwnerRoute = path.startsWith('/v1/owner/');
+      if (isOwnerRoute && !ownerId) {
+        return json(401, { error: 'authentication required' });
+      }
+      if (isOwnerRoute && ownerId) {
+        const allowed = await checkRateLimit(deps, sourceIp(event), ownerId);
+        if (!allowed) {
+          return json(429, { error: 'too many requests, try again later' });
+        }
+      }
+
       if (method === 'GET') {
         const match = path.match(/^\/v1\/item\/([^/]+)\/?$/);
         if (match) {
@@ -438,15 +480,15 @@ export function createHandler(deps) {
         }
         // Owner routes
         if (/^\/v1\/owner\/items\/?$/.test(path)) {
-          return await handleOwnerListItems(deps);
+          return await handleOwnerListItems(deps, ownerId);
         }
         const ownerItemMatch = path.match(/^\/v1\/owner\/items\/([^/]+)\/?$/);
         if (ownerItemMatch) {
-          return await handleOwnerGetItem(deps, decodeURIComponent(ownerItemMatch[1]));
+          return await handleOwnerGetItem(deps, decodeURIComponent(ownerItemMatch[1]), ownerId);
         }
         const ownerReportsMatch = path.match(/^\/v1\/owner\/items\/([^/]+)\/reports\/?$/);
         if (ownerReportsMatch) {
-          return await handleOwnerListReports(deps, decodeURIComponent(ownerReportsMatch[1]));
+          return await handleOwnerListReports(deps, decodeURIComponent(ownerReportsMatch[1]), ownerId);
         }
       }
 
@@ -457,7 +499,7 @@ export function createHandler(deps) {
         }
         if (/^\/v1\/owner\/items\/?$/.test(path)) {
           const body = parseBody(event);
-          return await handleOwnerCreateItem(deps, body);
+          return await handleOwnerCreateItem(deps, body, ownerId);
         }
       }
 
@@ -465,19 +507,19 @@ export function createHandler(deps) {
         const ownerItemMatch = path.match(/^\/v1\/owner\/items\/([^/]+)\/?$/);
         if (ownerItemMatch) {
           const body = parseBody(event);
-          return await handleOwnerUpdateItem(deps, decodeURIComponent(ownerItemMatch[1]), body);
+          return await handleOwnerUpdateItem(deps, decodeURIComponent(ownerItemMatch[1]), body, ownerId);
         }
         const ownerReportMatch = path.match(/^\/v1\/owner\/reports\/([^/]+)\/?$/);
         if (ownerReportMatch) {
           const body = parseBody(event);
-          return await handleOwnerUpdateReport(deps, decodeURIComponent(ownerReportMatch[1]), body);
+          return await handleOwnerUpdateReport(deps, decodeURIComponent(ownerReportMatch[1]), body, ownerId);
         }
       }
 
       if (method === 'DELETE') {
         const ownerItemMatch = path.match(/^\/v1\/owner\/items\/([^/]+)\/?$/);
         if (ownerItemMatch) {
-          return await handleOwnerDeleteItem(deps, decodeURIComponent(ownerItemMatch[1]));
+          return await handleOwnerDeleteItem(deps, decodeURIComponent(ownerItemMatch[1]), ownerId);
         }
       }
 
