@@ -15,24 +15,53 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the end-to-end request flow
 ## Layout
 
 ```
-template.yaml          SAM template: everything (S3, CloudFront, API, Lambda, DynamoDB, SES)
-src/handler.mjs        Single Lambda: GET /v1/item/{id}, POST /v1/report, rate limit, SES/SNS
+template.yaml          SAM template: everything (S3, CloudFront, API, Lambda, DynamoDB, SES, CloudWatch)
+src/handler.mjs        Single Lambda: finder + owner API routes, rate limit, SES/SNS, structured logs
 frontend/index.html    The finder page (plain HTML/CSS/JS, no build step)
+frontend/owner.html    Owner dashboard: item management + reports inbox
 scripts/generate-qr.mjs  CSV -> QR codes (SVG/PNG) + print-ready HTML sticker sheet
 scripts/seed-items.mjs   CSV -> seeds the items table
 scripts/mock-server.mjs  Local mock of the API for frontend testing
 test/run-tests.mjs     Handler tests with fake AWS dependencies (npm test)
 items.example.csv      Expected CSV format
+.github/workflows/     CI (test + sam validate) and dev deploy pipelines
 ```
 
 ## API
 
 Base path `/v1` (served both directly by API Gateway and through CloudFront).
 
-- `GET /v1/item/{item_id}` → `200 {item_id, item_label, status}` or `404 {"error":"item not registered"}`. Never returns owner fields.
+### Finder routes (public)
+
+- `GET /v1/item/{item_id}` → `200 {item_id, item_label, status}` or `404 {"error":"item not registered"}`. Never returns owner fields. Only returns items with status `active` or `reported`.
 - `POST /v1/report` `{item_id, finder_name?, finder_contact, message}` → `200 {"ok":true}`. Errors: `400` invalid input, `404` unknown/disabled item, `429` rate limited.
   - `message`: 10–1000 chars. `finder_contact`: email or phone. `finder_name`: optional, ≤100 chars.
   - Rate limit: 5 reports/hour/IP via the `rate_limits` DynamoDB TTL table.
+  - On first report, item status transitions from `active` to `reported`.
+
+### Owner routes (single-user, no auth yet — auth arrives in 0.3)
+
+- `GET /v1/owner/items` → list all items
+- `POST /v1/owner/items` → create item `{item_id, item_label?, owner_email, owner_phone?, notify_email?, notify_sms?}`
+- `GET /v1/owner/items/{item_id}` → item details
+- `PATCH /v1/owner/items/{item_id}` → update item fields or status
+- `DELETE /v1/owner/items/{item_id}` → deactivate item (sets status to `disabled`)
+- `GET /v1/owner/items/{item_id}/reports` → list reports for an item (newest first)
+- `PATCH /v1/owner/reports/{report_id}` → update report status (`new`/`contacted`/`resolved`)
+
+### Item status lifecycle
+
+`active` → `reported` → `returned` / `closed` (or `disabled`)
+
+- `active`: item is live and accepts reports
+- `reported`: at least one report received; still accepts new reports
+- `returned`: owner got the item back; no new reports accepted
+- `closed`: item is archived; no new reports accepted
+- `disabled`: deactivated by owner; no new reports accepted
+
+### Report status lifecycle
+
+`new` → `contacted` → `resolved`
 
 ## Deploy
 
@@ -80,7 +109,8 @@ Then:
 ```bash
 npm test        # handler tests, no AWS needed
 npm run mock    # serves frontend/ + mocked API on http://localhost:8000
-# then open http://localhost:8000/item/ABC123
+# Finder page:  http://localhost:8000/item/ABC123
+# Owner dashboard: http://localhost:8000/owner.html
 ```
 
 ## Configuration knobs
@@ -91,6 +121,13 @@ Lambda environment variables (set in `template.yaml`):
 - `SENDER_EMAIL` — SES sender address.
 
 Per-item flags live in the `items` table: `notify_email` (default true), `notify_sms` (default false, requires `owner_phone`).
+
+## Observability
+
+- **Structured logs**: Lambda logs are emitted as JSON with `level`, `msg`, `timestamp`, and context fields (`item_id`, `report_id`, `error`).
+- **CloudWatch dashboard**: reports count, error rate, latency (p50/p95), and throttles.
+- **CloudWatch alarms**: high error rate (>5 errors/5min), throttles, and high latency (p95 > 5s).
+- Log retention: 30 days for both API access logs and Lambda logs.
 
 ## Security & privacy notes
 

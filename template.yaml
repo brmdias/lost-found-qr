@@ -84,6 +84,8 @@ Resources:
         AllowMethods:
           - GET
           - POST
+          - PATCH
+          - DELETE
           - OPTIONS
         MaxAge: 600
       AccessLogSettings:
@@ -120,8 +122,13 @@ Resources:
                 - !GetAtt ReportsTable.Arn
                 - !GetAtt RateLimitTable.Arn
             - Effect: Allow
+              Action: dynamodb:Scan
+              Resource: !GetAtt ItemsTable.Arn
+            - Effect: Allow
               Action: dynamodb:Query
-              Resource: !Sub '${ReportsTable.Arn}/index/item_id-index'
+              Resource:
+                - !Sub '${ReportsTable.Arn}/index/item_id-index'
+                - !GetAtt ItemsTable.Arn
             - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}'
@@ -141,6 +148,48 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /v1/report
             Method: POST
+        OwnerListItems:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items
+            Method: GET
+        OwnerCreateItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items
+            Method: POST
+        OwnerGetItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items/{item_id}
+            Method: GET
+        OwnerUpdateItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items/{item_id}
+            Method: PATCH
+        OwnerDeleteItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items/{item_id}
+            Method: DELETE
+        OwnerListReports:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/items/{item_id}/reports
+            Method: GET
+        OwnerUpdateReport:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/owner/reports/{report_id}
+            Method: PATCH
 
     Metadata:
       BuildMethod: esbuild
@@ -255,6 +304,116 @@ Resources:
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${AWS::StackName}-dashboard'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "properties": {
+                "title": "Reports created",
+                "metrics": [
+                  [ "AWS/Lambda", "Invocations", { "label": "Total invocations" } ]
+                ],
+                "period": 300,
+                "stat": "Sum",
+                "region": "${AWS::Region}"
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "title": "Error rate",
+                "metrics": [
+                  [ "AWS/Lambda", "Errors", { "label": "Errors" } ],
+                  [ "AWS/Lambda", "Invocations", { "label": "Invocations" } ]
+                ],
+                "period": 300,
+                "stat": "Sum",
+                "region": "${AWS::Region}"
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "title": "Latency (p50, p95)",
+                "metrics": [
+                  [ "AWS/Lambda", "Duration", { "stat": "p50", "label": "p50" } ],
+                  [ "AWS/Lambda", "Duration", { "stat": "p95", "label": "p95" } ]
+                ],
+                "period": 300,
+                "region": "${AWS::Region}"
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "title": "Throttles",
+                "metrics": [
+                  [ "AWS/Lambda", "Throttles", { "label": "Throttles" } ]
+                ],
+                "period": 300,
+                "stat": "Sum",
+                "region": "${AWS::Region}"
+              }
+            }
+          ]
+        }
+
+  ErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-high-error-rate'
+      AlarmDescription: 'Lambda error rate is high'
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      AlarmActions: []
+
+  ThrottleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-lambda-throttles'
+      AlarmDescription: 'Lambda is being throttled'
+      MetricName: Throttles
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      AlarmActions: []
+
+  DurationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-high-latency'
+      AlarmDescription: 'Lambda maximum latency is high'
+      MetricName: Duration
+      Namespace: AWS/Lambda
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5000
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      AlarmActions: []
 
 Outputs:
   SiteURL:

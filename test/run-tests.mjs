@@ -14,13 +14,34 @@ function makeDeps() {
       return () => `report-${++n}`;
     })(),
     async getItem(table, key) {
-      return tables[table].get(key.item_id ?? key.pk) ?? null;
+      return tables[table].get(key.item_id ?? key.pk ?? key.report_id) ?? null;
     },
     async putItem(table, item, condition) {
       if (condition === 'attribute_not_exists(pk)' && tables[table].has(item.pk)) return false;
       if (condition === 'attribute_not_exists(item_id)' && tables[table].has(item.item_id)) return false;
       tables[table].set(item.item_id ?? item.pk, item);
       return true;
+    },
+    async updateItem(table, key, updates) {
+      const existing = tables[table].get(key.item_id ?? key.pk ?? key.report_id);
+      if (!existing) return null;
+      const updated = { ...existing, ...updates };
+      tables[table].set(key.item_id ?? key.pk ?? key.report_id, updated);
+      return updated;
+    },
+    async query(table, indexName, keyCondition, scanIndexForward = true) {
+      const all = [...tables[table].values()];
+      if (table === 'reports' && indexName === 'item_id-index') {
+        const itemId = keyCondition.values[':item_id']?.S;
+        const filtered = all.filter((r) => r.item_id === itemId);
+        return scanIndexForward
+          ? filtered.sort((a, b) => a.created_at.localeCompare(b.created_at))
+          : filtered.sort((a, b) => b.created_at.localeCompare(a.created_at));
+      }
+      return all;
+    },
+    async scan(table) {
+      return [...tables[table].values()];
     },
     async increment(table, key, countAttr, expiresAt) {
       const existing = tables[table].get(key.pk) ?? { pk: key.pk, count: 0 };
@@ -240,6 +261,238 @@ test('SES failure does not fail the report', async () => {
     reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'long enough message here' })
   );
   assert.equal(res.statusCode, 200);
+});
+
+test('report stores status new and transitions item active -> reported', async () => {
+  const { deps, tables } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    item_label: 'Blue water bottle',
+    owner_email: 'owner@example.com',
+    notify_email: false,
+    status: 'active',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(
+    reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'Found it at the station.' })
+  );
+  assert.equal(res.statusCode, 200);
+
+  const report = [...tables.reports.values()][0];
+  assert.equal(report.status, 'new');
+
+  const item = tables.items.get('ABC123');
+  assert.equal(item.status, 'reported');
+});
+
+test('reported item continues to accept reports', async () => {
+  const { deps, tables } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+    notify_email: false,
+    status: 'reported',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(
+    reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'Another finder here.' })
+  );
+  assert.equal(res.statusCode, 200);
+  assert.equal(tables.reports.size, 1);
+  // Status should remain reported (no transition needed)
+  assert.equal(tables.items.get('ABC123').status, 'reported');
+});
+
+test('returned item rejects new reports', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+    notify_email: false,
+    status: 'returned',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(
+    reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'Found it at the station.' })
+  );
+  assert.equal(res.statusCode, 404);
+});
+
+test('closed item rejects new reports', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+    notify_email: false,
+    status: 'closed',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(
+    reportEvent({ item_id: 'ABC123', finder_contact: 'ana@example.com', message: 'Found it at the station.' })
+  );
+  assert.equal(res.statusCode, 404);
+});
+
+test('GET reported item returns status reported', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    item_label: 'Blue water bottle',
+    owner_email: 'owner@example.com',
+    status: 'reported',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(getEvent('ABC123'));
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.status, 'reported');
+});
+
+test('GET returned item returns generic 404', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+    status: 'returned',
+  });
+  const handler = createHandler(deps);
+  const res = await handler(getEvent('ABC123'));
+  assert.equal(res.statusCode, 404);
+});
+
+// --- Owner API tests ---
+
+function ownerEvent(method, path, body) {
+  return {
+    version: '2.0',
+    rawPath: path,
+    requestContext: { http: { method, sourceIp: '203.0.113.9' } },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  };
+}
+
+test('owner: list items returns all items', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', { item_id: 'ABC123', item_label: 'Bottle', status: 'active', owner_email: 'a@b.com' });
+  deps.tables.items.set('XYZ789', { item_id: 'XYZ789', item_label: 'Keys', status: 'reported', owner_email: 'a@b.com' });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('GET', '/v1/owner/items'));
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.items.length, 2);
+});
+
+test('owner: create item with valid data', async () => {
+  const { deps, tables } = makeDeps();
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('POST', '/v1/owner/items', {
+    item_id: 'NEW123',
+    item_label: 'New item',
+    owner_email: 'owner@example.com',
+  }));
+  assert.equal(res.statusCode, 201);
+  const item = tables.items.get('NEW123');
+  assert.equal(item.owner_id, 'default');
+  assert.equal(item.status, 'active');
+  assert.equal(item.notify_email, true);
+  assert.equal(item.notify_sms, false);
+});
+
+test('owner: create item with duplicate id returns 409', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', { item_id: 'ABC123', status: 'active' });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('POST', '/v1/owner/items', {
+    item_id: 'ABC123',
+    owner_email: 'owner@example.com',
+  }));
+  assert.equal(res.statusCode, 409);
+});
+
+test('owner: create item with invalid item_id returns 400', async () => {
+  const { deps } = makeDeps();
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('POST', '/v1/owner/items', {
+    item_id: 'ab', // too short
+    owner_email: 'owner@example.com',
+  }));
+  assert.equal(res.statusCode, 400);
+});
+
+test('owner: get single item returns details', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', {
+    item_id: 'ABC123',
+    item_label: 'Bottle',
+    status: 'active',
+    owner_email: 'owner@example.com',
+    owner_phone: '+15551234567',
+    notify_email: true,
+    notify_sms: false,
+  });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('GET', '/v1/owner/items/ABC123'));
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.item_id, 'ABC123');
+  assert.equal(body.owner_email, 'owner@example.com');
+});
+
+test('owner: update item status', async () => {
+  const { deps, tables } = makeDeps();
+  deps.tables.items.set('ABC123', { item_id: 'ABC123', status: 'active', owner_email: 'a@b.com' });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('PATCH', '/v1/owner/items/ABC123', { status: 'returned' }));
+  assert.equal(res.statusCode, 200);
+  assert.equal(tables.items.get('ABC123').status, 'returned');
+});
+
+test('owner: update item with invalid status returns 400', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', { item_id: 'ABC123', status: 'active' });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('PATCH', '/v1/owner/items/ABC123', { status: 'invalid' }));
+  assert.equal(res.statusCode, 400);
+});
+
+test('owner: delete item sets status to disabled', async () => {
+  const { deps, tables } = makeDeps();
+  deps.tables.items.set('ABC123', { item_id: 'ABC123', status: 'active' });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('DELETE', '/v1/owner/items/ABC123'));
+  assert.equal(res.statusCode, 200);
+  assert.equal(tables.items.get('ABC123').status, 'disabled');
+});
+
+test('owner: list reports for an item', async () => {
+  const { deps } = makeDeps();
+  deps.tables.items.set('ABC123', { item_id: 'ABC123', status: 'active' });
+  deps.tables.reports.set('r1', { report_id: 'r1', item_id: 'ABC123', finder_contact: 'a@b.com', message: 'Found it', status: 'new', created_at: '2024-01-01T00:00:00Z' });
+  deps.tables.reports.set('r2', { report_id: 'r2', item_id: 'ABC123', finder_contact: 'c@d.com', message: 'Found it too', status: 'contacted', created_at: '2024-01-02T00:00:00Z' });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('GET', '/v1/owner/items/ABC123/reports'));
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.reports.length, 2);
+  // Newest first
+  assert.equal(body.reports[0].report_id, 'r2');
+});
+
+test('owner: update report status', async () => {
+  const { deps, tables } = makeDeps();
+  deps.tables.reports.set('r1', { report_id: 'r1', item_id: 'ABC123', status: 'new' });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('PATCH', '/v1/owner/reports/r1', { status: 'resolved' }));
+  assert.equal(res.statusCode, 200);
+  assert.equal(tables.reports.get('r1').status, 'resolved');
+});
+
+test('owner: update report with invalid status returns 400', async () => {
+  const { deps } = makeDeps();
+  deps.tables.reports.set('r1', { report_id: 'r1', status: 'new' });
+  const handler = createHandler(deps);
+  const res = await handler(ownerEvent('PATCH', '/v1/owner/reports/r1', { status: 'invalid' }));
+  assert.equal(res.statusCode, 400);
 });
 
 test('unknown route returns 404 JSON', async () => {

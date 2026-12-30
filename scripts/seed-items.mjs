@@ -38,6 +38,7 @@ for (const row of rows) {
       TableName: table,
       Item: {
         item_id: { S: item_id },
+        owner_id: { S: 'default' },
         owner_email: { S: owner_email },
         ...(row.owner_phone ? { owner_phone: { S: row.owner_phone.trim() } } : {}),
         notify_email: { BOOL: (row.notify_email || 'true').toLowerCase() !== 'false' },
