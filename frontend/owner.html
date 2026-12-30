@@ -143,7 +143,13 @@
   .status-closed { background: var(--status-closed); color: #fff; }
   .status-disabled { background: var(--status-disabled); color: #fff; }
 
-  .item-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .item-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+  .item-actions select {
+    width: auto;
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: 0.9rem;
+  }
 
   .report-card {
     border-left: 3px solid var(--border);
@@ -300,26 +306,6 @@
   </div>
 </div>
 
-<!-- Change status modal -->
-<div id="status-modal" class="modal-overlay" hidden>
-  <div class="modal" role="dialog" aria-labelledby="status-modal-title">
-    <div class="modal-header">
-      <h2 id="status-modal-title">Change status</h2>
-      <button class="modal-close" id="close-status-modal" aria-label="Close">&times;</button>
-    </div>
-    <form id="status-form" novalidate>
-      <input type="hidden" id="status-item-id">
-      <label for="status-select">New status</label>
-      <select id="status-select"></select>
-      <p id="status-error" class="error" role="alert" hidden></p>
-      <div class="modal-actions">
-        <button type="button" class="secondary" id="cancel-status">Cancel</button>
-        <button type="submit" id="save-status-btn">Save</button>
-      </div>
-    </form>
-  </div>
-</div>
-
 <script>
 (function () {
   'use strict';
@@ -377,6 +363,13 @@
     } catch (e) { return iso; }
   }
 
+  function statusDropdown(item) {
+    var options = ITEM_STATUSES.map(function (s) {
+      return '<option value="' + s + '"' + (s === item.status ? ' selected' : '') + '>' + s + '</option>';
+    }).join('');
+    return '<select class="status-select" data-item-id="' + escapeHtml(item.item_id) + '" aria-label="Change status">' + options + '</select>';
+  }
+
   function renderItems(items) {
     var list = document.getElementById('items-list');
     if (items.length === 0) {
@@ -399,7 +392,7 @@
           '</div>' +
           '<div class="item-actions">' +
             '<button class="secondary small" data-action="toggle-reports" data-item-id="' + escapeHtml(item.item_id) + '">View reports</button>' +
-            '<button class="secondary small" data-action="edit-status" data-item-id="' + escapeHtml(item.item_id) + '" data-status="' + escapeHtml(item.status) + '">Change status</button>' +
+            statusDropdown(item) +
             (item.status !== 'disabled'
               ? '<button class="danger small" data-action="deactivate" data-item-id="' + escapeHtml(item.item_id) + '">Deactivate</button>'
               : '') +
@@ -456,20 +449,6 @@
       });
   }
 
-  function changeItemStatus(itemId, currentStatus) {
-    document.getElementById('status-item-id').value = itemId;
-    var select = document.getElementById('status-select');
-    select.innerHTML = ITEM_STATUSES.filter(function (s) { return s !== currentStatus; }).map(function (s) {
-      return '<option value="' + s + '">' + s + '</option>';
-    }).join('');
-    document.getElementById('status-error').hidden = true;
-    document.getElementById('status-modal').hidden = false;
-  }
-
-  function closeStatusModal() {
-    document.getElementById('status-modal').hidden = true;
-  }
-
   function updateReportStatus(reportId, status) {
     apiCall('PATCH', '/v1/owner/reports/' + encodeURIComponent(reportId), { status: status })
       .then(function () {
@@ -491,7 +470,7 @@
       .catch(function (err) { showGlobalError(err.message); });
   }
 
-  // Modal controls
+  // Modal controls for create item
   function openModal() {
     document.getElementById('create-modal').hidden = false;
     document.getElementById('new-item_id').focus();
@@ -509,42 +488,29 @@
   document.getElementById('create-modal').addEventListener('click', function (ev) {
     if (ev.target === this) closeModal();
   });
-
-  // Status modal controls
-  document.getElementById('close-status-modal').addEventListener('click', closeStatusModal);
-  document.getElementById('cancel-status').addEventListener('click', closeStatusModal);
-  document.getElementById('status-modal').addEventListener('click', function (ev) {
-    if (ev.target === this) closeStatusModal();
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && !document.getElementById('create-modal').hidden) closeModal();
   });
-  document.getElementById('status-form').addEventListener('submit', function (ev) {
-    ev.preventDefault();
-    var itemId = document.getElementById('status-item-id').value;
-    var newStatus = document.getElementById('status-select').value;
-    var errEl = document.getElementById('status-error');
-    errEl.hidden = true;
-    var btn = document.getElementById('save-status-btn');
-    btn.disabled = true;
+
+  // Inline status dropdown change handler
+  document.addEventListener('change', function (ev) {
+    var select = ev.target.closest('select.status-select');
+    if (!select) return;
+    var itemId = select.dataset.itemId;
+    var newStatus = select.value;
+    select.disabled = true;
     apiCall('PATCH', '/v1/owner/items/' + encodeURIComponent(itemId), { status: newStatus })
       .then(function () {
         showGlobalSuccess('Status updated to ' + newStatus);
-        closeStatusModal();
         loadItems();
       })
       .catch(function (err) {
-        errEl.textContent = err.message;
-        errEl.hidden = false;
-      })
-      .finally(function () { btn.disabled = false; });
+        showGlobalError(err.message);
+        loadItems();
+      });
   });
 
-  document.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Escape') {
-      if (!document.getElementById('create-modal').hidden) closeModal();
-      if (!document.getElementById('status-modal').hidden) closeStatusModal();
-    }
-  });
-
-  // Event delegation for item/report actions
+  // Event delegation for buttons
   document.addEventListener('click', function (ev) {
     var btn = ev.target.closest('button[data-action]');
     if (!btn) return;
@@ -559,8 +525,6 @@
         container.hidden = true;
         btn.textContent = 'View reports';
       }
-    } else if (action === 'edit-status') {
-      changeItemStatus(btn.dataset.itemId, btn.dataset.status);
     } else if (action === 'deactivate') {
       deactivateItem(btn.dataset.itemId);
     } else if (action === 'update-report-status') {
