@@ -1,35 +1,33 @@
 # Roadmap
 
-Evolution of the Lost & Found QR sticker app, from the current single-user prototype to a hardened public service.
+Evolution of the Lost & Found QR sticker app, from the initial single-user prototype to a hardened public service.
 
-## 0.1 — Current state
+## 0.1 — Previous state
 
-Finder scans a QR code, submits a form, and the owner is notified by email. Items are seeded via CSV; there is no authentication and no owner UI.
+Finder scanned a QR code, submitted a form, and the owner was notified by email. Items were seeded via CSV; there was no authentication and no owner UI.
 
-Foundation already in place: private S3 + CloudFront OAC, per-IP rate limiting, input sanitization, and no owner data leakage in the `GET /v1/item/{id}` endpoint.
+Foundation was already in place: private S3 + CloudFront OAC, per-IP rate limiting, input sanitization, and no owner data leakage in the `GET /v1/item/{id}` endpoint.
 
-## 0.2 — Owner item management (single-user)
+## 0.2 — Current state: Owner item management (single-user)
 
-- UI to list, register, edit, and deactivate items (today this is CSV + `scripts/seed-items.mjs` only).
-- Reports inbox: owners currently only learn about reports via email. Add an in-app view of reports per item.
-- Define the status lifecycle explicitly: `active` → `reported` → `returned` / `closed`. A scan alone should not change status — only a confirmed report should.
-- Data model prep: add `owner_id` to the items table now, while there is still only one user. Retrofitting tenancy keys after real data exists is painful.
+All deliverables completed:
 
-### Observability & alerting
+- ✅ UI to list, register, edit, and deactivate items (`frontend/owner.html`)
+- ✅ Reports inbox: in-app view of reports per item with status management (`new` → `contacted` → `resolved`)
+- ✅ Status lifecycle explicitly defined: `active` → `reported` → `returned` / `closed` / `disabled`
+- ✅ Data model prep: `owner_id` added to the items table (default `"default"`, ready for 0.3 multi-tenancy)
 
-Today the only telemetry is API access logs with 30-day retention. Add:
+### Observability & alerting ✅ Implemented
 
-- Structured Lambda logs.
-- A dashboard with reports count, error rate, and latency.
-- CloudWatch alarms on errors and failures.
-- Ensure a failed owner notification never loses a report: reports are already persisted in DynamoDB, so surface them in the reports inbox.
+- ✅ Structured Lambda logs (JSON with `level`, `msg`, `timestamp`, context fields)
+- ✅ CloudWatch dashboard: reports count, error rate, latency (p50/p95), throttles
+- ✅ CloudWatch alarms: high error rate (>5 errors/5min), throttles, high latency (p95 > 5s)
+- ✅ Failed owner notifications never lose a report: reports persisted in DynamoDB, visible in reports inbox
 
-### CI/CD
+### CI/CD ✅ Implemented
 
-`test/run-tests.mjs` exists but nothing runs it automatically, and every deploy is a manual `sam deploy --guided`. Add:
-
-- GitHub Actions pipeline running tests and `sam validate` on every pull request.
-- A repeatable deploy to a dev stage.
+- ✅ GitHub Actions pipeline running tests and `sam validate` on every pull request (`.github/workflows/ci.yml`)
+- ✅ Repeatable deploy to a dev stage via `workflow_dispatch` (`.github/workflows/deploy-dev.yml`)
 
 ## 0.3 — Multi-user MVP
 
@@ -143,6 +141,40 @@ The current frontend (`frontend/index.html`, `frontend/owner.html`) is functiona
 - No A/B testing framework (deferred to post-1.0).
 - No push notifications (deferred to post-1.0).
 
+## 0.7 — QR Code Self-Service
+
+Empower owners to manage their QR codes directly from the owner dashboard — no scripts, no CSV, no manual file generation. This milestone adds a complete QR code lifecycle inside the UI.
+
+### Generate QR codes
+
+- **On-demand generation**: owners create items directly in the dashboard and generate the QR code immediately, instead of relying on `scripts/generate-qr.mjs` with a CSV.
+- **Batch generation**: select multiple items and generate all QR codes at once.
+- **Customizable design**: choose sticker layout, size, and branding (logo, colors) before generating.
+
+### Download QR codes
+
+- **Individual download**: download a single QR code as PNG, SVG, or PDF.
+- **Batch download**: download all QR codes for selected items as a ZIP file.
+- **Print-ready sheet**: generate a print-ready HTML/PDF sticker sheet with all QR codes laid out for printing and cutting.
+
+### View QR codes
+
+- **QR code preview**: visual preview of each QR code in the item list and detail view.
+- **Test scan**: built-in QR code scanner/test tool so owners can verify the QR code resolves correctly before printing.
+- **QR code status indicator**: visual badge showing whether a QR code is active, disabled, or pending.
+
+### Deactivate QR codes
+
+- **Deactivate from UI**: owners can deactivate a QR code (set item status to `disabled`) directly from the dashboard, with confirmation dialog.
+- **Bulk deactivate**: select multiple items and deactivate them at once.
+- **Reactivation**: option to reactivate a previously disabled QR code.
+
+### Non-Goals
+
+- No changes to the underlying QR generation algorithm (still uses the same library as `scripts/generate-qr.mjs`).
+- No custom QR code styling beyond basic branding (logo, colors) — deferred to post-1.0.
+- No integration with third-party print services — deferred to post-1.0.
+
 ## 1.0 — Public and hardened
 
 - WAF with rate-based rules in front of CloudFront.
@@ -154,6 +186,6 @@ The current frontend (`frontend/index.html`, `frontend/owner.html`) is functiona
 
 These should not wait until 1.0:
 
-- **Unpredictable item IDs:** QR codes are bearer tokens. Use cryptographically random IDs (e.g. 128-bit) so `/item/{id}` cannot be enumerated. Start in 0.2.
+- **Unpredictable item IDs:** QR codes are bearer tokens. Use cryptographically random IDs (e.g. 128-bit) so `/item/{id}` cannot be enumerated. Should have started in 0.2 — prioritize before public launch.
 - **Least-privilege IAM:** audit the Lambda role in `template.yaml` now, not at launch.
 - **Secure defaults from 0.3:** auth, tenant isolation, and WAF are much cheaper to add before public traffic than after.
